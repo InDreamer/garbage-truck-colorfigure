@@ -1,0 +1,1739 @@
+<!doctype html>
+<html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>压缩式垃圾车 · 结构拆解图</title></head><body>
+<script>
+/* ============================================================
+   Colorfigures core: projection, shapes, shading, ink, labels, page shell.
+   A figure page includes this file (scripts/build.py inlines it), then calls mountFigure({...}).
+   See SKILL.md for the drawing contract and conventions.
+   One fixed view (front-left-top) and one fixed light (from above, behind the viewer's right shoulder: the front is lit,
+   the left side is in shade, and cast shadows fall toward the lower left of the screen).
+   ============================================================ */
+
+/* ---------- palettes ---------- */
+const PALS = {
+  mustard: { l:'#f4b829', m:'#d49c1f', d:'#4e4a18' },
+  tomato:  { l:'#ef6a4c', m:'#cf5038', d:'#4a2219' },
+  mint:    { l:'#93d3b0', m:'#71b693', d:'#1f4034' },
+  cobalt:  { l:'#76a0e2', m:'#5a82c6', d:'#1c2948' },
+  blush:   { l:'#f3a6bb', m:'#d8869c', d:'#4b2430' },
+};
+const METAL   = { l:'#eef0f0', m:'#c6ccce', d:'#8f989b' };
+const CLEAR   = { l:'#e4f2f4', m:'#c4dfe4', d:'#97b9c0' };
+const CERAMIC = { l:'#fbfaf3', m:'#e3e0d2', d:'#bdb8a6' };
+const DARK    = { l:'#55504a', m:'#3d3935', d:'#272421' };
+const INK = '#231e16';
+const SHADOW = '#41538f';
+
+/* ---------- projection (x = depth toward viewer-right, y = toward viewer-left, z = up) ---------- */
+const C = Math.cos(Math.PI/6), S = Math.sin(Math.PI/6);
+let OX = 0, OY = 0;
+/* Free orthographic camera (internal names start with CAM_ / cam so they never clash with a figure's own names). YAW turns the viewer around the vertical axis (45° = the classic front-left view),
+   PITCH is how far it looks down (35.26° = true isometric). At the defaults P() is exactly the old isometric
+   projection, so every figure drawn for it still lines up. Drag the figure to orbit; double-click to reset.
+   rotV(n) maps a world direction into the default view's frame, so vis / tone / any "sum of rotV > 0" test keep
+   working at every angle: the viewer is always (1,1,1) and the light stays put relative to the viewer. */
+let VIEW = 0, RC = [0, 0], RCZ = 0;
+const VIEW_NAMES = ['front', 'left side', 'back', 'right side'];
+const TURNS = [0, 2];
+const YAW0 = 45, PITCH0 = Math.atan(1/Math.SQRT2) * 180/Math.PI, CAM_K = Math.sqrt(1.5);
+let YAW = YAW0, PITCH = PITCH0, CAM_R, CAM_U, CAM_V, CAM_D;                       // right, up, toward viewer, screen-down
+const camBasis = (yaw, pitch) => { const t = yaw*Math.PI/180, p = pitch*Math.PI/180, ct = Math.cos(t), st = Math.sin(t), cp = Math.cos(p), sp2 = Math.sin(p);
+  return { R:[st,-ct,0], U:[-sp2*ct,-sp2*st,cp], V:[cp*ct,cp*st,sp2] }; };
+const CAM_B0 = camBasis(YAW0, PITCH0);
+// CAM_LIM: how far (deg) the camera may turn either side of the front view; null = all the way round (set per figure)
+let CAM_LIM = null;
+function setCam(yaw, pitch){ YAW = CAM_LIM == null ? yaw : Math.max(YAW0 - CAM_LIM, Math.min(YAW0 + CAM_LIM, yaw));
+  PITCH = CAM_LIM == null ? Math.max(6, Math.min(78, pitch)) : Math.max(15, Math.min(62, pitch)); const b = camBasis(YAW, PITCH); CAM_R = b.R; CAM_U = b.U; CAM_V = b.V; CAM_D = CAM_U.map(v => -v); }
+setCam(YAW0, PITCH0);
+const camDot = (a,b) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const rotV = n => { const r = camDot(n,CAM_R), u = camDot(n,CAM_U), v = camDot(n,CAM_V); return [0,1,2].map(i => CAM_B0.R[i]*r + CAM_B0.U[i]*u + CAM_B0.V[i]*v); };
+// the light's ground direction turns with the viewer's yaw only (shadows always fall toward the lower left of the screen)
+const yawTurn = ([x,y]) => { const t = (YAW - YAW0)*Math.PI/180, c = Math.cos(t), s = Math.sin(t); return [x*c - y*s, x*s + y*c]; };
+const rotXY = (x,y) => [x, y];                                                // kept for old callers
+const P0 = (x,y,z) => [(x-y)*C + OX, (x+y)*S - z + OY];                       // raw iso
+const P  = (x,y,z) => { const q = [x-RC[0], y-RC[1], z-RCZ];
+  return [CAM_K*camDot(q,CAM_R) + (RC[0]-RC[1])*C + OX, CAM_K*camDot(q,CAM_D) + (RC[0]+RC[1])*S - RCZ + OY]; };
+const Dv = (x,y,z) => [CAM_K*camDot([x,y,z],CAM_R), CAM_K*camDot([x,y,z],CAM_D)];
+// distance toward the viewer: draw parts with smaller depth first
+const depthOf = p => camDot(p, CAM_V);
+// sort [{at:[x,y,z], svg}] back-to-front for the current camera. A part may also give box:[[x0,y0,z0],[x1,y1,z1]]:
+// when two boxes are separated along x, y or z, the one on the viewer's side goes last (a centre point alone gets long
+// or wrapping parts wrong: a pole beside a row of keys, a spout reaching past a cup).
+const boxMid = b => [0,1,2].map(k => (b[0][k] + b[1][k]) / 2);
+const sepOrder = (p, q) => { if (!p.box || !q.box) return 0;
+  for (let k = 0; k < 3; k++){ if (p.box[1][k] <= q.box[0][k] + 1e-6) return CAM_V[k] >= 0 ? -1 : 1; if (q.box[1][k] <= p.box[0][k] + 1e-6) return CAM_V[k] >= 0 ? 1 : -1; }
+  return 0; };
+const byDepth = parts => parts.filter(Boolean).sort((p,q) => sepOrder(p,q) || (depthOf(p.at || boxMid(p.box)) - depthOf(q.at || boxMid(q.box)))).map(p => p.svg).join('');
+// the half of a vertical ring that faces the viewer / is turned away, as [from, to] angles in degrees (0 = +x, 90 = +y)
+const nearHalf = () => [YAW - 90, YAW + 90], farHalf = () => [YAW + 90, YAW + 270];
+// an open container (cup, bin, cone, drum) between two rings: far inner wall, then its contents, then the near outer wall
+const openShell = (A, B, colour, contents = '') => loft(A, B, colour, true) + contents + loft(A, B, colour);
+const f  = v => v.toFixed(1);
+const pd = (pts, close=true) => 'M' + pts.map(p => { const q = P(p[0],p[1],p[2]); return f(q[0])+' '+f(q[1]); }).join('L') + (close ? 'Z' : '');
+const sp = pts => 'M' + pts.map(q => f(q[0])+' '+f(q[1])).join('L') + 'Z';
+
+/* ---------- 2D shapes in a plane's (u,v) coords (v up), mapped to 3D by a plane ---------- */
+const arcUV  = (cu,cv,r,a0,a1,n=7) => { const o=[]; for (let i=0;i<=n;i++){ const a=(a0+(a1-a0)*i/n)*Math.PI/180; o.push([cu+r*Math.cos(a), cv+r*Math.sin(a)]); } return o; };
+const rrUV   = (u0,v0,u1,v1,r,n=7) => r <= 0 ? rectUV(u0,v0,u1,v1) : [...arcUV(u1-r,v0+r,r,-90,0,n), ...arcUV(u1-r,v1-r,r,0,90,n), ...arcUV(u0+r,v1-r,r,90,180,n), ...arcUV(u0+r,v0+r,r,180,270,n)];
+const rectUV = (u0,v0,u1,v1) => [[u0,v0],[u1,v0],[u1,v1],[u0,v1]];
+const ellUV  = (cu,cv,ru,rv,n=24) => Array.from({length:n}, (_,i) => { const a=i/n*2*Math.PI; return [cu+ru*Math.cos(a), cv+rv*Math.sin(a)]; });
+const PX = x => ([u,v]) => [x,u,v];      // front-facing plane x = const   (u = y, v = z)
+const PY = y => ([u,v]) => [u,y,v];      // side plane y = const           (u = x, v = z)
+const PZ = z => ([u,v]) => [u,v,z];      // horizontal plane z = const     (u = x, v = y)
+const on = (plane, uv) => uv.map(plane);
+
+/* ---------- vectors + shading ---------- */
+const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]], dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+const norm=a=>{ const l=Math.hypot(...a)||1; return a.map(v=>v/l); };
+const avg=ps=>ps.reduce((s,p)=>[s[0]+p[0]/ps.length,s[1]+p[1]/ps.length,s[2]+p[2]/ps.length],[0,0,0]);
+const vis = n => { const r = rotV(n); return r[0]+r[1]+r[2] > 1e-6; };   // viewer looks from (+1,+1,+1) after the turn
+const facing = vis;                                                       // readable alias: is this face toward the viewer?
+const SHADOW_K = 0.85, AZ_MIN = 20, AZ_MAX = 160;
+// cast shadows are drawn shorter than the shading light implies (0.45 × height instead of 0.85 ×): long shadows of tall
+// parts on thin supports (a lamp shade, a fan head) land far from the object and read as separate blobs
+const SHADOW_LEN = 0.45;
+let L = [0,0,1], SH = [0,0];
+function setLight(deg){ const a=deg*Math.PI/180; SH=[SHADOW_K*Math.cos(a), SHADOW_K*Math.sin(a)]; L=norm([-SH[0],-SH[1],1]); }
+const LIN = norm([.6,.2,1]);                       // fixed light for interiors / small props
+// Three flat tones, but blended across a narrow band at each step, so a face that turns past a threshold while the
+// figure rotates fades between tones instead of snapping (at rest almost every face still sits on a pure tone).
+const SOFT = .18;
+const step3 = (d, hi, lo, m) => { const ss = (a, b, x) => { const k = Math.min(1, Math.max(0, (x - a)/(b - a))); return k*k*(3 - 2*k); };
+  const a = ss(hi - SOFT, hi + SOFT, d), b = ss(lo - SOFT, lo + SOFT, d);
+  return a >= 1 ? m.l : b <= 0 ? m.d : a > 0 ? mix(m.m, m.l, a) : b < 1 ? mix(m.d, m.m, b) : m.m; };
+const tone  = (n,m) => step3(dot(rotV(n),L),   -.15, -.45, m);   // exterior, follows the sun
+const toneI = (n,m) => step3(dot(rotV(n),LIN),  .6,   .05, m);   // interior / props
+const mix = (a,b,t) => '#' + [1,3,5].map(i => Math.round(parseInt(a.substr(i,2),16)*(1-t) + parseInt(b.substr(i,2),16)*t).toString(16).padStart(2,'0')).join('');
+const matOf = hex => ({ l:hex, m:mix(hex,'#000000',.16), d:mix(hex,'#000000',.42) });
+const ease = t => t<.5 ? 2*t*t : 1-Math.pow(-2*t+2,2)/2;
+
+/* ---------- drawing primitives (all return SVG strings) ---------- */
+const ink   = (d,w=1.0) => `<path d="${d}" fill="none" stroke="${INK}" stroke-width="${w}" stroke-linejoin="round" stroke-linecap="round"/>`;
+const fill  = (d,c,extra='') => `<path d="${d}" fill="${c}" ${extra}/>`;
+const face  = (d,c) => `<path d="${d}" fill="${c}" stroke="${c}" stroke-width=".7" stroke-linejoin="round"/>`;
+const shape = (pts,c,w=.9) => fill(pd(pts),c) + (w ? ink(pd(pts),w) : '');
+const line  = (pts,w=.9) => ink(pd(pts,false),w);
+// Loft between two rings of equal length (closed). colour(n) picks each strip's fill; flip = seen from inside.
+function loft(A, B, colour, flip=false){
+  const n=A.length, cen=avg(A.concat(B)); let s='';
+  for (let i=0;i<n;i++){
+    const a0=A[i], a1=A[(i+1)%n], b1=B[(i+1)%n], b0=B[i];
+    let nr = norm(cross(sub(a1,a0), sub(b0,a0)));
+    if (!isFinite(nr[0])) continue;
+    if (dot(nr, sub(avg([a0,a1,b1,b0]), cen)) < 0) nr = nr.map(v=>-v);
+    if (flip) nr = nr.map(v=>-v);
+    if (vis(nr)) s += face(pd([a0,a1,b1,b0]), colour(nr));
+  }
+  return s;
+}
+function hull(pts){
+  pts = pts.slice().sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+  const cr=(o,a,b)=>(a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0]); const lo=[], up=[];
+  for (const p of pts){ while(lo.length>=2 && cr(lo[lo.length-2],lo[lo.length-1],p)<=0) lo.pop(); lo.push(p); }
+  for (const p of pts.reverse()){ while(up.length>=2 && cr(up[up.length-2],up[up.length-1],p)<=0) up.pop(); up.push(p); }
+  lo.pop(); up.pop(); return lo.concat(up);
+}
+// Silhouette ink, weighted by how thick the part is on screen (like a hand inker): the w you pass is the most it gets.
+// Thickness = 2 × area / perimeter of the outline (a rod's diameter, about half a box's width), as a share of the
+// frame width. A long thin rod, a handle or a knob stays light (~1–1.5); a grinder, kettle or machine body gets the
+// heavy ~2.4–2.8. Thin parts stay thin and parts keep air between them.
+const hullInk = (pts3, w=1.4) => { const h = hull(pts3.map(p=>P(...p))); let a = 0, per = 0;
+  for (let i = 0; i < h.length; i++){ const p = h[i], q = h[(i+1) % h.length]; a += p[0]*q[1] - q[0]*p[1]; per += Math.hypot(q[0]-p[0], q[1]-p[1]); }
+  const thick = per ? Math.abs(a) / per / (INK_K * INK_REF_VB) : 0;
+  return ink(sp(h), Math.min(w, .9 + 20*thick)); };
+// Axis-aligned box: three visible faces, shaded, each outlined. shade = tone (sunlit) or toneI (interior).
+function box(x0,y0,z0,x1,y1,z1,m,shade=toneI,w=.9){
+  // all six faces, drawn only when they face the viewer (sides first, then top) — correct in every VIEW
+  const F = [
+    [[0,1,0],  [[x0,y1,z0],[x1,y1,z0],[x1,y1,z1],[x0,y1,z1]]],
+    [[1,0,0],  [[x1,y0,z0],[x1,y1,z0],[x1,y1,z1],[x1,y0,z1]]],
+    [[0,-1,0], [[x0,y0,z0],[x1,y0,z0],[x1,y0,z1],[x0,y0,z1]]],
+    [[-1,0,0], [[x0,y0,z0],[x0,y1,z0],[x0,y1,z1],[x0,y0,z1]]],
+    [[0,0,1],  [[x0,y0,z1],[x1,y0,z1],[x1,y1,z1],[x0,y1,z1]]] ];
+  return F.filter(([n]) => vis(n)).map(([n,q]) => shape(q, shade(n,m), w)).join('');
+}
+// Rounded-profile extrusion: profile (u=y, v=z) swept along x from x0 to x1. Body of most machines.
+function extrude(profileUV, x0, x1, m, shade=tone){ return loft(on(PX(x0),profileUV), on(PX(x1),profileUV), n=>shade(n,m)); }
+// Vertical cylinder (axis z) centred (x,y), radius r from z0 to z1, with top cap.
+function cyl(x,y,z0,z1,r,m,shade=toneI,w=1.2,n=24){
+  const A=on(PZ(z0),ellUV(x,y,r,r,n)), B=on(PZ(z1),ellUV(x,y,r,r,n));
+  return loft(A,B,nr=>shade(nr,m)) + fill(pd(B),shade([0,0,1],m)) + hullInk([...A,...B],w) + ink(pd(B),w*.8);
+}
+// Cylinder lying along x (e.g. a knob or dial sticking out of a front face): centred (y,z), from x0 to x1.
+function cylX(x0,x1,y,z,r,m,shade=toneI,w=1.1,n=20){
+  const A=on(PX(x0),ellUV(y,z,r,r,n)), B=on(PX(x1),ellUV(y,z,r,r,n));
+  // cap on whichever end faces the viewer (the +x end in VIEW 0)
+  const capB = vis([1,0,0]), cap = capB ? B : A, cn = capB ? [1,0,0] : [-1,0,0];
+  return loft(A,B,nr=>shade(nr,m)) + (vis(cn) ? fill(pd(cap),shade(cn,m)) : '') + hullInk([...A,...B],w) + (vis(cn) ? ink(pd(cap),w*.8) : '');
+}
+// Cylinder between any two 3D points a and b (a lamp arm, a rod, a pipe at an angle, a handle bar), radius r.
+// The end facing the viewer gets a cap. For a tapered part (a cone, a lamp shade) pass r1 for the radius at b.
+function rod(a, b, r, m, shade=toneI, w=1, r1=r, n=16){
+  const d = norm(sub(b, a)), u = norm(cross(d, Math.abs(d[2]) < .9 ? [0,0,1] : [1,0,0])), v = cross(d, u);
+  const ring = (p, rr) => Array.from({length:n}, (_,i) => { const t = i/n*2*Math.PI, c = Math.cos(t)*rr, s2 = Math.sin(t)*rr;
+    return [p[0] + u[0]*c + v[0]*s2, p[1] + u[1]*c + v[1]*s2, p[2] + u[2]*c + v[2]*s2]; });
+  const A = ring(a, r), B = ring(b, r1), capB = vis(d), cap = capB ? B : A, cn = capB ? d : d.map(x => -x);
+  return loft(A, B, nr => shade(nr, m)) + (Math.max(r, r1) > 0 ? fill(pd(cap), shade(cn, m)) + ink(pd(cap), w*.8) : '') + hullInk([...A, ...B], w);
+}
+// Text lying flat on a front plane x = const, centred at (y,z) baseline; reads left-to-right on screen.
+// text sits on a face: if its reading direction comes out mirrored (or edge-on), that face is turned away, so the text is hidden
+const txM = (o, U, V) => (U[0]*V[1] - U[1]*V[0]) <= .02 * Math.hypot(...U) * Math.hypot(...V) ? `matrix(0 0 0 0 ${f(o[0])} ${f(o[1])})` : `matrix(${U[0].toFixed(4)} ${U[1].toFixed(4)} ${V[0].toFixed(4)} ${V[1].toFixed(4)} ${f(o[0])} ${f(o[1])})`;
+const tx = (x,y,z,str,size,col=INK,weight=700) => { const o=P(x,y,z);
+  return `<text transform="${txM(o, Dv(0,-1,0), Dv(0,0,-1))}" font-size="${size}" fill="${col}" text-anchor="middle" font-family="ui-monospace,Menlo,monospace" font-weight="${weight}" letter-spacing=".04em">${str}</text>`; };
+// Text on a side plane y = const, centred at (x,z).
+const txY = (x,y,z,str,size,col=INK,weight=700) => { const o=P(x,y,z);
+  return `<text transform="${txM(o, Dv(1,0,0), Dv(0,0,-1))}" font-size="${size}" fill="${col}" text-anchor="middle" font-family="ui-monospace,Menlo,monospace" font-weight="${weight}" letter-spacing=".04em">${str}</text>`; };
+// Cast shadow of a set of 3D points (any outline of the object), pushed along the light onto z = 0.
+// the light stays put relative to the viewer, so the shadow is cast in turned coordinates
+// z0: the surface it falls on (a board, a counter); clip it to that surface with clipTo(...) if it could spill off.
+// clip: the 3D outline of the surface it falls on (e.g. boardTop(...)), so it can't spill over the edge.
+const castShadow = (pts3, z0=0, clip=null) => { const k = SHADOW_LEN / SHADOW_K, [sx, sy] = yawTurn(SH);
+  const s = fill(sp(hull(pts3.map(([x,y,z]) => P(x+(z-z0)*sx*k, y+(z-z0)*sy*k, z0)))), SHADOW);
+  return clip ? clipTo(clip, s) : s; };
+// A board for the object to stand on (a tray, a desk top, a counter): a rounded slab from (x0,y0) to (x1,y1), h thick.
+// Draw it first; then castShadow(points, h, boardTop(x0,y0,x1,y1,h,r)) so shadows lie on it and stop at its edge.
+const BOARD = { l:'#e6e1d4', m:'#cfc8b8', d:'#aaa293' }, WOOD = { l:'#d9a86c', m:'#bf8a4f', d:'#8e6236' };
+const boardTop = (x0,y0,x1,y1,h=3,r=5) => on(PZ(h), rrUV(x0,y0,x1,y1,r));
+function board(x0,y0,x1,y1,h=3,r=5,m=BOARD){
+  const A = on(PZ(0), rrUV(x0,y0,x1,y1,r)), B = boardTop(x0,y0,x1,y1,h,r);
+  return loft(A, B, n => toneI(n, m)) + fill(pd(B), m.l) + ink(pd(B), 1) + hullInk([...A, ...B], 1.8);
+}
+// Group helpers: clickable target, clip to an opening.
+const act  = (name, inner, data='') => `<g data-act="${name}" ${data}>${inner}</g>`;
+let _clipN = 0;
+// Part label (for "how does it work" figures): a cream pill with a leader line to a 3D point on the part.
+// dx, dy = where the pill sits, in screen units at the reference zoom (they scale with the figure like stroke widths).
+// on = that part is working right now (the pill turns the accent colour). Labels can be hidden with the Labels switch.
+function tag(p3, dx, dy, text, on=false){
+  // on a phone (LBL_U = drawing units per screen px) the pill is a numbered badge and the names go in a legend under the figure
+  const u = window.LBL_U ? LBL_U() : 0, n = ((window.__ln || (window.__ln = {}))[text] || (__ln[text] = Object.keys(__ln).length + 1));
+  const k = INK_K, [X,Y] = P(...p3), fs = u ? 10*u : 8.6*k, h = u ? 17*u : fs*1.8, w = u ? h*(n > 9 ? 1.3 : 1) : text.length*fs*.62 + fs*1.5, cx = X + dx*k, cy = Y + dy*k;
+  return `<g class="tag${on ? ' on' : ''}" data-n="${n}" data-t="${text}"><path d="M${f(X)} ${f(Y)}L${f(cx)} ${f(cy)}" fill="none" stroke="${INK}" stroke-width="1"/>`
+    + `<circle cx="${f(X)}" cy="${f(Y)}" r="${f(1.3*k)}" fill="${INK}"/>`
+    + `<rect x="${f(cx-w/2)}" y="${f(cy-h/2)}" width="${f(w)}" height="${f(h)}" rx="${f(h/2)}" fill="${on ? 'var(--accent,#f4b829)' : '#fff4d6'}" stroke="${INK}" stroke-width="1.2"/>`
+    + `<text x="${f(cx)}" y="${f(cy+fs*.36)}" font-size="${f(fs)}" text-anchor="middle" font-family="ui-monospace,Menlo,monospace" font-weight="800" letter-spacing=".04em" fill="${INK}">${u ? n : text}</text></g>`;
+}
+const clipTo = (pts3, inner) => { const id = 'k' + (++_clipN); return `<clipPath id="${id}"><path d="${pd(pts3)}"/></clipPath><g clip-path="url(#${id})">${inner}</g>`; };
+
+/* ---------- constant on-screen line weight ----------
+   Stroke widths are written in model units, and each figure is zoomed to fill the frame, so a small
+   object would get fat lines. INK_K rescales every stroke-width (and the wobble/grain filter) so all
+   figures match the reference zoom of the booth / vending machine (viewBox ≈ 585 units wide). */
+const INK_REF_VB = 585;
+let INK_K = 1;
+const inkScale = svg => INK_K === 1 ? svg : svg.replace(/stroke-width="([\d.]+)"/g, (_, w) => `stroke-width="${(+w * INK_K).toFixed(2)}"`);
+
+/* ---------- page shell ---------- */
+const CORE_CSS = `
+  :root{--paper:#f2efe7;--ink:#231e16;--muted:#857d6e;--rule:#ddd6c8}
+  *{box-sizing:border-box} html,body{margin:0;height:100%}
+  body{background-color:var(--paper);
+    background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='320' height='320'><filter id='p'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 .42  0 0 0 0 .39  0 0 0 0 .33  .16 0 0 0 0'/></filter><rect width='100%' height='100%' filter='url(%23p)'/></svg>");
+    overflow-x:hidden;color:var(--ink);font:13px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;display:flex;flex-direction:column;align-items:center;padding:24px 16px 32px}
+  header{width:100%;max-width:760px;display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+  header h1{font-size:13px;font-weight:600;margin:0;letter-spacing:.02em} header span{color:var(--muted)}
+  #fig{width:100%;max-width:760px;height:auto;display:block;margin:4px 0 8px;user-select:none;overflow:visible}
+  #fig{cursor:grab;touch-action:pan-y} #fig.drag{cursor:grabbing} #fig [data-act]{cursor:pointer}
+  #readout, .idea{display:none}   /* status line + big idea are off: the buttons and motion tell the story */
+  .idea{width:100%;max-width:760px;margin:-6px 0 16px;font-size:12.5px;line-height:1.5;text-align:center;color:var(--ink)}
+  .idea strong{letter-spacing:.12em;text-transform:uppercase;font-size:11px;margin-right:8px}
+  #readout{position:relative;min-height:1.4em;letter-spacing:.08em;text-transform:uppercase;margin-bottom:14px;text-align:center;text-shadow:0 0 3px var(--paper),0 0 6px var(--paper),0 0 10px var(--paper)}
+  .stage{position:relative;width:100%;max-width:760px}
+  .actions{position:absolute;top:4px;left:0;display:flex;flex-direction:column;align-items:flex-start;gap:8px;z-index:2;max-width:220px}
+  .actions .cap{color:var(--muted);font-size:11px;letter-spacing:.08em;text-transform:uppercase;margin:0 0 2px}
+  html.nolabels #fig .tag{display:none}
+  .ctl[hidden]{display:none}
+  /* ui.flash(text): a short note under the buttons ("the can is empty — refill it"); the status line itself stays hidden */
+  .toast{position:absolute;left:0;z-index:3;font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;background:var(--paper);
+    border:1.5px solid var(--ink);border-radius:8px;padding:4px 9px;box-shadow:2px 2px 0 var(--ink);opacity:0;transition:opacity .2s;pointer-events:none;max-width:240px}
+  .toast.show{opacity:1}
+  .made-with{width:100%;max-width:760px;margin-top:18px;text-align:right;font-size:11px;letter-spacing:.1em;text-transform:uppercase}
+  .made-with a{color:var(--muted);text-decoration:none} .made-with a:hover{color:var(--ink)}
+  .stats{position:absolute;top:4px;right:0;display:flex;flex-direction:column;align-items:flex-end;gap:10px;z-index:2;text-align:right}
+  .stat .k{font-size:11px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+  .stat .v{font-size:34px;font-weight:800;line-height:1.05;letter-spacing:-.01em;font-variant-numeric:tabular-nums;color:var(--ink)}
+  .stat.small .v{font-size:20px}
+  .stat .v.bump{animation:bump .35s ease-out}
+  @keyframes bump{0%{transform:scale(1.18)}100%{transform:none}}
+  .stepwrap{position:relative;display:flex;align-items:center;gap:8px}
+  .act{font:inherit;color:var(--ink);background:var(--paper);border:1.5px solid var(--ink);border-radius:999px;padding:5px 14px;cursor:pointer;white-space:nowrap}
+  .act:hover{background:color-mix(in srgb,var(--paper) 92%,var(--ink))}
+  .act .car{margin-left:6px;font-size:10px}
+  .act:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+  .chips{display:none;flex-wrap:wrap;gap:6px;background:var(--paper);border:2px solid var(--ink);border-radius:12px;box-shadow:3px 3px 0 var(--ink);
+    padding:8px;width:max-content;max-width:min(300px,62vw);position:absolute;left:calc(100% + 10px);top:-4px;z-index:3}
+  .stepwrap.open .chips{display:flex}
+  .chip{white-space:nowrap;font:inherit;font-size:11.5px;font-weight:700;color:var(--ink);background:var(--paper);border:1.5px solid var(--ink);border-radius:8px;padding:4px 8px;cursor:pointer;box-shadow:2px 2px 0 var(--ink)}
+  .chip:hover{background:var(--accent,#f4b829);transform:translate(-1px,-1px)}
+  .chip.current{background:var(--ink);color:var(--paper)} .chip.current:hover{background:var(--ink);transform:none}
+  .chip.off{opacity:.45} .chip.off:hover{transform:none;background:var(--paper)}
+  
+  @media (max-width:560px){body{padding:14px 12px 24px}header span,.actions .cap{display:none}.actions{flex-direction:row;flex-wrap:wrap;gap:6px}.act{font-size:12px;padding:4px 11px}.stats{position:static;flex-direction:row;justify-content:flex-end;gap:18px;margin-bottom:4px}.actions{position:static;max-width:none;margin:6px 0 4px}.chips{left:0;top:calc(100% + 8px)}}
+  .controls{width:100%;max-width:760px;display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px 28px;border-top:1px solid var(--rule);padding-top:16px}
+  .ctl{display:flex;flex-direction:column;gap:6px}
+  .ctl label{color:var(--muted);font-size:11px;letter-spacing:.08em;text-transform:uppercase}
+  input[type=range]{width:100%;accent-color:var(--ink)}
+  .row{display:flex;gap:8px;flex-wrap:wrap}
+  button{font:inherit;color:var(--ink);background:transparent;border:1.5px solid var(--ink);border-radius:999px;padding:5px 14px;cursor:pointer}
+  button:hover{background:#0000000d}
+  button[aria-pressed=true]:not(.sw){background:var(--ink);color:var(--paper)}
+  .sw{width:26px;height:26px;padding:0;border-radius:50%} .sw[aria-pressed=true]{outline:2px solid var(--ink);outline-offset:2px}`;
+
+const filterFor = k => `<filter id="hand" x="-3%" y="-3%" width="106%" height="106%" color-interpolation-filters="sRGB">
+  <feTurbulence type="fractalNoise" baseFrequency="${(0.045/k).toFixed(4)}" numOctaves="2" seed="4" result="warp"/>
+  <feDisplacementMap id="wob" in="SourceGraphic" in2="warp" scale="${(2.4*k).toFixed(2)}" xChannelSelector="R" yChannelSelector="G" result="wob"/>
+  <feTurbulence type="fractalNoise" baseFrequency="${(0.9/k).toFixed(4)}" numOctaves="3" seed="11" result="n1"/>
+  <feColorMatrix in="n1" type="matrix" values=".3 0 0 0 .84  .3 0 0 0 .84  .3 0 0 0 .84  0 0 0 0 1" result="grain"/>
+  <feTurbulence type="fractalNoise" baseFrequency="${(0.012/k).toFixed(4)}" numOctaves="2" seed="7" result="n2"/>
+  <feColorMatrix in="n2" type="matrix" values=".3 0 0 0 .85  .3 0 0 0 .85  .3 0 0 0 .85  0 0 0 0 1" result="blot"/>
+  <feBlend in="wob" in2="grain" mode="multiply" result="g1"/><feBlend in="g1" in2="blot" mode="multiply" result="g2"/>
+  <feComposite in="g2" in2="wob" operator="in"/></filter>`;
+
+/* mountFigure({
+     fig:'03', title:'Photo booth', hint:'click the curtain…',
+     size:[W,D,H],                 // bounding box, used to frame the view (shadow range included)
+     palette:'mustard',            // default PALS key
+     state:{...},                  // figure state (st.pal is built in)
+     scene: (st, m) => svgString,  // m = current palette {l,m,d}
+     readout: st => 'text',        // status line under the figure
+     buttons: [{label, onClick(st, ui)}      // listed in the order the user should do them
+               | {label, choices: st => [{label, onClick(st,ui), current?, disabled?, why?}]}],   // opens a picker
+     stats: st => [{label, value, small?}],   // optional: big numbers top-right (credit, change, score)
+     credit: false,                // optional: hide the small "Made with Colorfigures" link
+     acts: { name(st, el, ui){} },  // clicks on act(name, …) groups; el has dataset
+     params(st, q){}               // optional: read URLSearchParams for screenshot states
+   })  -> ui = { st, render, animate(stepFn), flash(text,ms) }
+   animate(step): calls step(dt seconds) every frame and re-renders until step returns false. */
+addEventListener('error', e => { document.documentElement.dataset.errors = (document.documentElement.dataset.errors || '') + ' ' + e.message + ';'; });
+/* The hand-drawn filter's noise never changes, but browsers recompute every feTurbulence each time the drawing changes
+   (on phones SVG filters run on the CPU, so this is most of the cost of a frame). bakeNoise renders each noise layer once
+   into an image and swaps it in: coarse layers as one small image over the whole view (they are smooth, so scaling up
+   is invisible), fine grain as a seamless tile. If anything fails (an old browser), the live filter simply stays. */
+function bakeNoise(svg){
+  const fl = document.getElementById('hand'); if (!fl || typeof Image === 'undefined') return;
+  const NS = 'http://www.w3.org/2000/svg', vb = svg.viewBox.baseVal;
+  const x0 = vb.x - vb.width*.35, y0 = vb.y - vb.height*.35, w0 = vb.width*1.7, h0 = vb.height*1.7;
+  for (const t of [...fl.querySelectorAll('feTurbulence')]){
+    const fq = parseFloat(t.getAttribute('baseFrequency')), oct = +(t.getAttribute('numOctaves') || 1);
+    if (!(fq > 0)) continue;
+    const fine = fq * Math.max(w0, h0) > 80;
+    if (fine) continue;   // fine grain stays live: a repeated tile leaves faint seams on some GPUs
+    const rx = fine ? 0 : x0, ry = fine ? 0 : y0, rw = fine ? 48 / fq : w0, rh = fine ? 48 / fq : h0;
+    const ppu = fq * (fine ? 7 : 5) * Math.pow(2, Math.max(0, oct - 1) * .5), PW = Math.ceil(rw * ppu), PH = Math.ceil(rh * ppu);
+    if (PW * PH > 1200 * 1200) continue;
+    const tb = t.cloneNode(); tb.removeAttribute('result'); if (fine) tb.setAttribute('stitchTiles', 'stitch');
+    const src = `<svg xmlns="${NS}" width="${PW}" height="${PH}" viewBox="${rx} ${ry} ${rw} ${rh}"><filter id="n" filterUnits="userSpaceOnUse" x="${rx}" y="${ry}" width="${rw}" height="${rh}" color-interpolation-filters="sRGB">${tb.outerHTML}</filter><rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" filter="url(#n)"/></svg>`;
+    const img = new Image();
+    img.onload = () => { try {
+      const c = document.createElement('canvas'); c.width = PW; c.height = PH; const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+      // store the noise's colour values fully opaque: the filter reads its colour channels, and an image with
+      // see-through pixels would be read premultiplied (darker) by some browsers
+      const px = g.getImageData(0, 0, PW, PH); for (let i = 3; i < px.data.length; i += 4) px.data[i] = 255; g.putImageData(px, 0, 0);
+      const url = c.toDataURL('image/png'), res = t.getAttribute('result');
+      const im = document.createElementNS(NS, 'feImage');
+      // a tile must sit inside the filter's region (the drawing's box) or it gets clipped: anchor it at the drawing's
+      // centre, snapped to whole tiles so the grain keeps the same phase as the live noise would
+      let ox = rx, oy = ry;
+      if (fine){ const bb = svg.getElementById ? document.getElementById('art').getBBox() : { x: 0, y: 0, width: 0, height: 0 };
+        ox = Math.floor((bb.x + bb.width/2) / rw) * rw; oy = Math.floor((bb.y + bb.height/2) / rh) * rh; }
+      for (const [k, v] of [['x', ox], ['y', oy], ['width', rw], ['height', rh], ['preserveAspectRatio', 'none']]) im.setAttribute(k, v);
+      im.setAttribute('href', url); im.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', url);
+      if (!t.isConnected) return;
+      if (fine){ im.setAttribute('result', res + '_tile'); const tl = document.createElementNS(NS, 'feTile'); tl.setAttribute('in', res + '_tile'); tl.setAttribute('result', res); t.replaceWith(im, tl); }
+      else { im.setAttribute('result', res); t.replaceWith(im); }
+    } catch (e) {} };
+    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(src);
+  }
+}
+function mountFigure(cfg){
+  document.title = cfg.title;
+  const style = document.createElement('style'); style.textContent = CORE_CSS; document.head.appendChild(style);
+  document.body.innerHTML = `
+    <header><h1>Fig. ${cfg.fig} — ${cfg.title}</h1></header>
+    <div class="stage">
+      ${cfg.buttons && cfg.buttons.length ? `<div class="actions" id="btns"></div>` : ''}
+      ${cfg.stats ? '<div class="stats" id="stats"></div>' : ''}
+      <div class="toast" id="toast" role="status"></div>
+      <svg id="fig" role="img" aria-label="${cfg.title}"><defs id="fdefs"></defs><g id="art" filter="url(#hand)"></g></svg>
+    </div>
+    <div id="readout"></div>
+    ${cfg.idea ? `<p class="idea"><strong>The big idea</strong>${cfg.idea}</p>` : ''}
+    <div class="controls">
+      <div class="ctl"><label for="wb">Hand-drawn wobble</label><input id="wb" type="range" min="0" max="7" step="0.1" value="2.4"></div>
+      <div class="ctl"><label>Colour</label><div class="row" id="pals"></div></div>
+      <div class="ctl"><label>View</label><div class="row"><button id="vreset">Front view</button><button id="vspin" aria-pressed="false">Turntable</button></div></div>
+      <div class="ctl" id="lblctl" hidden><label>Labels</label><div class="row"><button id="lbl" aria-pressed="true">On</button></div></div>
+    </div>
+    ${cfg.credit === false ? '' : '<footer class="made-with"><a href="https://april-zhu.com/colorfigures" target="_blank" rel="noopener">Made with Colorfigures ↗</a></footer>'}`;
+  const st = cfg.state || {};            // kept as the same object, so a figure may hold on to it
+  if (!st.pal) st.pal = cfg.palette || 'mustard';
+  if (st.az == null) st.az = 105;
+  const q = new URLSearchParams(location.search);
+  // a figure turns all the way round only once it has been checked from every side (turn:'full'); otherwise it turns
+  // +-60 deg around the front, where it was drawn. ?free=1 unlocks it for testing.
+  CAM_LIM = cfg.turn === 'full' || q.get('free') === '1' ? null : 60;
+  if (PALS[q.get('pal')]) st.pal = q.get('pal');
+  if (cfg.params) cfg.params(st, q);
+
+  // frame on the object itself: centred, filling ~60% of the width / ~78% of the height of a 4:3 view.
+  // The cast shadow is allowed to spill outside the frame (svg overflow is visible).
+  const [W,D,H] = cfg.size, pts = [];
+  OX = OY = 0; RC = cfg.center || [W/2, D/2]; RCZ = H/2;
+  VIEW = 0; setCam(YAW0, PITCH0);
+  for (const x of [0,W]) for (const y of [0,D]) for (const z of [0,H]) pts.push(P(x,y,z));
+  const xs=pts.map(p=>p[0]), ys=pts.map(p=>p[1]);
+  const bw = Math.max(...xs)-Math.min(...xs), bh = Math.max(...ys)-Math.min(...ys);
+  // the object fills ~74% of the width / ~88% of the height, nudged right of centre so the buttons (top left) stay clear
+  // on a phone (FIG_A, from the gallery) the frame grows taller than 4:3, as far as the object needs, so tall machines fill it;
+  // the spare height goes mostly below; the object stays centred (its shadow may run off the edge, by the owner's call)
+  const PA = window.FIG_A ? FIG_A() : .75, A = PA === .75 ? .75 : Math.min(PA, Math.max(.75, bh/.88/(bw/.74)*1.08)), vbW = Math.max(bw/.74, bh/.88/A), vbH = vbW*A;
+  OX = (vbW-bw)/2 + (PA === .75 ? vbW*.06 : 0) - Math.min(...xs); OY = (PA === .75 ? vbH*.04 : (vbH - bh)*.3) - Math.min(...ys);   // sit a little high: shadows fall downward
+  const svg = document.getElementById('fig');
+  svg.setAttribute('viewBox', `0 0 ${f(vbW)} ${f(vbH)}`);
+  INK_K = vbW / INK_REF_VB;
+  document.getElementById('fdefs').innerHTML = filterFor(INK_K);
+  bakeNoise(svg);
+
+  const art = document.getElementById('art'), readout = document.getElementById('readout');
+  const ui = { st };
+  ui.render = () => { _clipN = 0; document.documentElement.style.setProperty('--accent', PALS[st.pal].l); art.innerHTML = inkScale(cfg.scene(st, PALS[st.pal])); if (!ui._flash) readout.textContent = cfg.readout ? cfg.readout(st) : ''; if (ui.drawStats) ui.drawStats(); };
+  // big numbers in the top-right corner (credit, change, score…); a value that changes gets a little bump
+  const statsEl = document.getElementById('stats'), prevStats = {};
+  ui.drawStats = () => { if (!statsEl) return;
+    const list = cfg.stats(st).filter(Boolean), html = list.map(x => `<div class="stat${x.small ? ' small' : ''}"><div class="k">${x.label}</div><div class="v" data-k="${x.label}">${x.value}</div></div>`).join('');
+    if (statsEl._html !== html){ statsEl._html = html; statsEl.innerHTML = html;
+      statsEl.querySelectorAll('.v').forEach(v => { if (prevStats[v.dataset.k] != null && prevStats[v.dataset.k] !== v.textContent) v.classList.add('bump'); prevStats[v.dataset.k] = v.textContent; }); } };
+  let flashT = 0;
+  const toast = document.getElementById('toast');
+  ui.flash = (text, ms=1600) => { ui._flash = true; readout.textContent = text; toast.textContent = text;
+    toast.style.top = ((document.getElementById('btns') ? document.getElementById('btns').offsetTop + document.getElementById('btns').offsetHeight : 0) + 8) + 'px'; toast.classList.add('show');
+    clearTimeout(flashT); flashT = setTimeout(() => { ui._flash = false; toast.classList.remove('show'); ui.render(); }, ms); };
+  // One frame driver for every running animation: each frame runs all the steps, then draws once (two animations at
+  // the same time no longer draw twice). It follows the screen's frames, with a timer fallback for when frames don't
+  // come (headless shots, a hidden tab). ui.invalidate() asks for one redraw on the next frame (used while dragging).
+  const steps = new Set(); let driving = false, lastT = 0, fbT = 0;
+  const frame = () => { if (!driving) return; driving = false; clearTimeout(fbT);
+    const now = performance.now(), dt = Math.max(0, Math.min(.05, (now - lastT) / 1000)); lastT = now;
+    for (const s of [...steps]) if (s(dt) === false) steps.delete(s);
+    ui.render(); if (steps.size) drive(); };
+  const drive = () => { if (driving) return; driving = true; requestAnimationFrame(frame); fbT = setTimeout(frame, 60); };
+  ui.animate = step => { if (!steps.size && !driving) lastT = performance.now(); steps.add(step); drive(); };
+  ui.invalidate = () => drive();
+
+  // clickable parts react on press, not on click: while something animates, the scene is redrawn every frame, so the
+  // element under the pointer is replaced between press and release and a 'click' would never fire
+  svg.addEventListener('pointerdown', e => { if (e.button) return; const a = e.target.closest('[data-act]'); if (!a || !cfg.acts || !cfg.acts[a.dataset.act]) return;
+    e.preventDefault(); cfg.acts[a.dataset.act](st, a, ui); ui.render(); });
+  // orbit: drag anywhere that is not a clickable part (the machine turns the way the finger moves); arrow keys nudge; double-click eases back to the front view
+  let drag = null, spin = false, camAnim = 0;
+  const camTo = (y, p, ms=700) => { const y0 = YAW, p0 = PITCH, dy = ((y - y0 + 540) % 360) - 180, id = ++camAnim; let t = 0;
+    ui.animate(dt => { if (id !== camAnim) return false; t += dt*1000; const k = Math.min(1, t / ms), e = ease(k); setCam(y0 + dy*e, p0 + (p - p0)*e); return k < 1; }); };
+  ui.camTo = camTo;
+  svg.addEventListener('pointerdown', e => { if (e.button || e.target.closest('[data-act]')) return;
+    camAnim++; drag = { x:e.clientX, y:e.clientY, yaw:YAW, pitch:PITCH }; svg.classList.add("drag"); try { svg.setPointerCapture(e.pointerId); } catch {} });
+  svg.addEventListener('pointermove', e => { if (!drag) return; const k = 300 / svg.getBoundingClientRect().width;
+    setCam(drag.yaw + (e.clientX - drag.x)*.55*k, drag.pitch + (e.clientY - drag.y)*.35*k); ui.invalidate(); });
+  const endDrag = () => { drag = null; svg.classList.remove('drag'); };
+  svg.addEventListener('pointerup', endDrag); svg.addEventListener('pointercancel', endDrag);
+  svg.addEventListener('dblclick', e => { if (!e.target.closest('[data-act]')) camTo(YAW0, PITCH0); });
+  addEventListener('keydown', e => { const k = { ArrowLeft:[-15,0], ArrowRight:[15,0], ArrowUp:[0,8], ArrowDown:[0,-8] }[e.key];
+    if (!k || window.GAME_KEYS || /input|textarea/i.test(e.target.tagName)) return; e.preventDefault(); camTo(YAW + k[0], PITCH + k[1], 260); });   // a game figure keeps the arrows for play
+  document.getElementById('vreset').onclick = () => { spin = false; vsp.setAttribute('aria-pressed', false); camTo(YAW0, PITCH0); };
+  const vsp = document.getElementById('vspin');
+  vsp.onclick = () => { spin = !spin; vsp.setAttribute('aria-pressed', spin); camAnim++;
+    let dir = 1;   // with a turning limit, the turntable swings back and forth inside it
+    if (spin) ui.animate(dt => { if (!spin) return false; if (!drag){ let y = YAW + dir*dt*18;
+      if (CAM_LIM != null && Math.abs(y - YAW0) >= CAM_LIM - .5){ dir = -dir; y = YAW + dir*dt*18; } setCam(y, PITCH); } return true; }); };
+  if (q.has('yaw') || q.has('pitch')) setCam(+(q.get('yaw') ?? YAW0), +(q.get('pitch') ?? PITCH0));
+  const btns = document.getElementById('btns');
+  const stepEls = [];
+  if (btns) cfg.buttons.forEach((b, i) => {
+    const wrap = document.createElement('div'); wrap.className = 'stepwrap';
+    const el = document.createElement('button'); el.className = 'act';
+    el.innerHTML = `${b.label}${b.choices ? '<span class="car">▾</span>' : ''}`;
+    wrap.appendChild(el); btns.appendChild(wrap); stepEls.push(el);
+    if (!b.choices){ el.onclick = () => { closeChips(); b.onClick(st, ui); ui.render(); }; return; }
+    const chips = document.createElement('div'); chips.className = 'chips'; wrap.appendChild(chips);
+    el.onclick = e => { e.stopPropagation(); const open = !wrap.classList.contains('open'); closeChips();
+      if (!open) return;
+      chips.innerHTML = '';
+      // every choice stays clickable, so nothing silently ignores a press:
+      //   current:true  = the one in use (shown selected); a press just says so
+      //   disabled:true = not possible right now (shown faded); a press says why (c.why, or a generic note)
+      for (const c of b.choices(st)){ const ch = document.createElement('button'); ch.className = 'chip' + (c.current ? ' current' : c.disabled ? ' off' : ''); ch.textContent = c.label;
+        if (c.current) ch.setAttribute('aria-pressed', 'true');
+        ch.onclick = ev => { ev.stopPropagation(); closeChips();
+          if (c.current) return ui.flash(`${c.label} — already set`);
+          if (c.disabled) return ui.flash(c.why || `${c.label} isn't possible right now`);
+          c.onClick(st, ui); ui.render(); }; chips.appendChild(ch); }
+      wrap.classList.add('open'); };
+  });
+  function closeChips(){ document.querySelectorAll('.stepwrap.open').forEach(w => w.classList.remove('open')); }
+  document.addEventListener('click', closeChips);
+
+  document.getElementById('wb').oninput = e => document.getElementById('wob').setAttribute('scale', (e.target.value * INK_K).toFixed(2));
+  const pals = document.getElementById('pals');
+  for (const [k,p] of Object.entries(PALS)){
+    const b = document.createElement('button'); b.className='sw'; b.title=k; b.style.background=p.l; b.setAttribute('aria-pressed', k===st.pal);
+    b.onclick = () => { st.pal=k; [...pals.children].forEach(c=>c.setAttribute('aria-pressed', c===b)); ui.render(); };
+    pals.appendChild(b);
+  }
+  // labels: the switch appears when the figure draws any tag(); ?labels=0 starts with them hidden
+  const lblctl = document.getElementById('lblctl'), lbl = document.getElementById('lbl');
+  const setLabels = on => { document.documentElement.classList.toggle('nolabels', !on); lbl.textContent = on ? 'On' : 'Off'; lbl.setAttribute('aria-pressed', on); };
+  lbl.onclick = () => setLabels(document.documentElement.classList.contains('nolabels'));
+  if (q.get('labels') === '0') setLabels(false);
+  // testing: ?press=Label@ms,Label@ms clicks the buttons whose text starts with Label at those times after load
+  // (any order, repeats allowed); Label>Choice picks a choice from a picker button (?press=Speed>3@300).
+  // Script errors and unknown labels are recorded on <html data-errors="…">
+  window.__st = st;
+  const noteErr = m => { document.documentElement.dataset.errors = (document.documentElement.dataset.errors || '') + ' ' + m + ';'; };
+  const starts = (el, t) => el.textContent.trim().toLowerCase().startsWith(t.trim().toLowerCase());
+  if (q.has('press')) q.get('press').split(',').forEach(item => { const [what, ms] = item.split('@'), [label, choice] = what.split('>');
+    setTimeout(() => { const b = [...document.querySelectorAll('.act')].find(b => starts(b, label));
+      if (!b) return noteErr(`no button "${label}"`);
+      b.click(); if (choice == null) return;
+      const c = [...b.parentElement.querySelectorAll('.chip')].find(c => starts(c, choice));
+      if (c && !c.disabled) c.click(); else noteErr(`no choice "${choice}" in "${label}"`); }, +ms || 0); });
+  setLight(st.az); ui.render();
+  if (art.querySelector('.tag')) lblctl.hidden = false;
+  return ui;
+}
+
+/* ---------- see-through + labels kit (shared; the figure supplies its own working parts) ----------
+   xrCallouts(items, B): pills in two columns either side of the object, sorted top to bottom so leaders never cross.
+     items: [{ at:[x,y,z], text, on }], B: the object's bounds [x0, x1, y0, y1, z0, z1].
+   xrGhost(body, mech, k, OUTp, x0, x1, m): far walls faintly, the working parts, then the case as a ghost over them.
+   xrMount(getUI, caption): the See-through / Labels switches (top right), the caption under the figure, label hiding. */
+function xrCallouts(items, B){
+  const pts = []; for (const x of [B[0], B[1]]) for (const y of [B[2], B[3]]) for (const z of [B[4], B[5]]) pts.push(P(x, y, z));
+  const xmin = Math.min(...pts.map(p => p[0])), xmax = Math.max(...pts.map(p => p[0])), cx = (xmin + xmax)/2;
+  // on a phone (LBL_U = drawing units per screen px) each label is a numbered badge and the names go in a legend under the figure
+  const k = INK_K, u = window.LBL_U ? LBL_U() : 0, fs = u ? 10*u : 8.6*k, hgt = u ? 17*u : fs*1.8, gap = hgt + (u ? 3*u : 3*k);
+  const L = [], R = [];
+  const svgEl = document.getElementById('fig'), vb = svgEl.viewBox.baseVal, btn = document.getElementById('btns');
+  const wMax = u ? hgt*1.3 + 12*k : Math.max(...items.map(it => it.text.length))*fs*.62 + fs*1.5 + 12*k;
+  const roomL = xmin - vb.x >= wMax, roomR = vb.x + vb.width - xmax >= wMax;
+  for (const it of items){ const [X, Y] = P(...it.at); ((X < cx && roomL) || !roomR ? L : R).push({ ...it, X, Y }); }
+  let s = '';
+  let top = { [-1]: fs, [1]: fs + 30*k };
+  if (btn && svgEl.getScreenCTM()){ const r = btn.getBoundingClientRect(), q = new DOMPoint(r.right, r.bottom + 50).matrixTransform(svgEl.getScreenCTM().inverse());
+    if (q.y > 0) top[-1] = q.y + hgt; }
+  for (const [col, side] of [[L, -1], [R, 1]]){
+    col.sort((a, b) => a.Y - b.Y);
+    let y = -1e9; for (const c of col){ c.py = Math.max(c.Y, y + gap, top[side]); y = c.py; }
+    const shift = col.length ? Math.max(0, col.reduce((a, c) => a + c.py - c.Y, 0) / col.length) : 0;
+    const room = col.length ? col[0].py - top[side] : 0; for (const c of col) c.py -= Math.min(shift, room);
+    for (const c of col){
+      c.n = ((window.__ln || (window.__ln = {}))[c.text] || (__ln[c.text] = Object.keys(__ln).length + 1)); const w = u ? hgt*(c.n > 9 ? 1.3 : 1) : c.text.length*fs*.62 + fs*1.5;
+      let px = side < 0 ? xmin - 10*k - w/2 : xmax + 10*k + w/2; px = Math.max(vb.x + w/2 + 2*k, Math.min(vb.x + vb.width - w/2 - 2*k, px));
+      const ex = px - side*w/2;
+      s += `<g class="tag${c.on ? ' on' : ''}" data-n="${c.n}" data-t="${c.text}"><path d="M${f(c.X)} ${f(c.Y)}L${f(ex + side*-4*k)} ${f(c.py)}L${f(ex)} ${f(c.py)}" fill="none" stroke="${INK}" stroke-width="1"/>`
+        + `<circle cx="${f(c.X)}" cy="${f(c.Y)}" r="${f(1.4*k)}" fill="${INK}"/>`
+        + `<rect x="${f(px - w/2)}" y="${f(c.py - hgt/2)}" width="${f(w)}" height="${f(hgt)}" rx="${f(hgt/2)}" fill="${c.on ? 'var(--accent,#f4b829)' : '#fff4d6'}" stroke="${INK}" stroke-width="1.2"/>`
+        + `<text x="${f(px)}" y="${f(c.py + fs*.36)}" font-size="${f(fs)}" text-anchor="middle" font-family="ui-monospace,Menlo,monospace" font-weight="800" letter-spacing=".04em" fill="${INK}">${u ? c.n : c.text}</text></g>`;
+    }
+  }
+  return s;
+}
+function xrGhost(body, mech, k, OUTp, x0, x1, m){
+  const fF = facing([1,0,0]), fB = facing([-1,0,0]);
+  const far = `<g opacity="${f(.5*k)}">` + loft(on(PX(x0), OUTp), on(PX(x1), OUTp), n => mix(toneI(n.map(v => -v), m), '#f2efe7', .55), true)
+    + (fF ? fill(pd(on(PX(x0), OUTp)), mix(m.d, '#f2efe7', .5)) : '') + (fB ? fill(pd(on(PX(x1), OUTp)), mix(m.d, '#f2efe7', .5)) : '') + `</g>`;
+  return far + mech + `<g opacity="${f(1 - .8*k)}">${body}</g>` + `<g opacity="${f(.6*k)}">` + hullInk([...on(PX(x0), OUTp), ...on(PX(x1), OUTp)], 2.8) + `</g>`;
+}
+function xrMount(getUI, caption, opt = {}){   // opt.labelsOnly: only the Labels switch (the insides are on show already)
+  const ui = getUI(), q = new URLSearchParams(location.search), html = document.documentElement;
+  if (q.get('labels') !== '1') html.classList.add('nolabels');
+  if (ui.st.xr == null){ ui.st.xr = 0; ui.st.xrT = 0; }
+  if (q.get('xr') === '1') ui.st.xr = ui.st.xrT = 1;
+  const old = document.getElementById('lblctl'); if (old) old.style.display = 'none';
+  const vset = document.createElement('div'); vset.className = 'vset';
+  vset.innerHTML = '<div class="vrow">' + (opt.labelsOnly ? '' : '<button class="act" id="xrb" aria-pressed="false">See-through</button>') + '<button class="act" id="lblb" aria-pressed="false">Labels</button></div>';
+  document.querySelector('.stage').appendChild(vset);
+  // pages with a stats panel in the top right: the switches go just under it
+  const place = () => { const sp = document.getElementById('stats'); vset.style.top = sp ? (sp.offsetTop + sp.offsetHeight + 10) + 'px' : ''; };
+  place(); new ResizeObserver(place).observe(document.getElementById('stats') || vset);
+  const xrb = document.getElementById('xrb'), lblb = document.getElementById('lblb');
+  const sync = () => { if (xrb) xrb.setAttribute('aria-pressed', !!getUI().st.xrT); lblb.setAttribute('aria-pressed', !html.classList.contains('nolabels')); };
+  if (xrb) xrb.onclick = () => { const u = getUI(), st = u.st; st.xr = st.xr || 0; st.xrT = st.xrT ? 0 : 1; sync();
+    u.animate(dt => { const g = Math.sign(st.xrT - st.xr); st.xr = Math.min(1, Math.max(0, st.xr + g*dt/.7)); return st.xr !== st.xrT; }); };
+  lblb.onclick = () => { html.classList.toggle('nolabels'); sync(); };
+  sync();
+  const cap = document.createElement('p'); cap.className = 'mcap'; document.querySelector('.stage').after(cap);
+  const css = document.createElement('style');
+  css.textContent = '.vset{position:absolute;top:4px;right:0;z-index:2}.vrow{display:flex;gap:6px}.vset .act[aria-pressed=true]{background:var(--ink);color:var(--paper)}'
+    + 'html.nolabels #fig .tag{display:none}.mcap{width:100%;max-width:760px;min-height:3em;margin:0 0 14px;font-size:12.5px;line-height:1.5;text-align:center;transition:opacity .3s}'
+    + '@media (max-width:560px){.vset{position:static;margin:4px 0}}';
+  document.head.appendChild(css);
+  const r0 = ui.render; ui.render = () => { r0(); const st = getUI().st; cap.style.opacity = st.xr > .5 ? 1 : 0; cap.textContent = caption(st); };
+  ui.render();
+}
+// same, for a body lofted between two horizontal rings A (bottom) and B (top)
+function xrGhostRings(body, mech, k, A, B, m){
+  const far = `<g opacity="${f(.5*k)}">` + loft(A, B, n => mix(toneI(n.map(v => -v), m), '#f2efe7', .55), true) + fill(pd(A), mix(m.d, '#f2efe7', .5)) + `</g>`;
+  return far + mech + `<g opacity="${f(1 - .8*k)}">${body}</g>` + `<g opacity="${f(.6*k)}">` + hullInk([...A, ...B], 2.8) + `</g>`;
+}
+// generic see-through for any figure: the whole drawing fades back and the inside parts show over it.
+//   opts: { mech(st, k) -> svg, inside(st) -> label items, surface(st) -> label items (optional), B: bounds, getSt() }
+// washer-style ghost for an object without a single box case: its inside parts first, then the object pale over them
+const xrUnder = (svg, mech, k) => `<g opacity="${f(k)}">${mech}</g><g opacity="${f(1 - .62*k)}">${svg}</g>`;
+function xrWrap(sceneFn, opts){
+  return function(){
+    let s = sceneFn.apply(this, arguments);
+    const st = opts.getSt(), k = ease(st.xr || 0);
+    if (k > 0 && opts.under) s = xrUnder(s, opts.mech(st, k), k);   // the whole drawing is the object
+    else if (k > 0 && !opts.inline) s = `<g opacity="${f(1 - .5*k)}">${s}</g><g opacity="${f(k)}">${opts.mech(st, k)}</g>`;   // inline: the figure ghosts its own case
+    const items = k > .6 ? opts.inside(st) : opts.surface ? opts.surface(st) : [];
+    return s + (items.length ? xrCallouts(items, opts.B) : '');
+  };
+}
+
+/* ---------- game keypad: mountKeypad({ rows, hub:[col,row], action:'DROP', keys:[{ key:'ArrowLeft', glyph:'\u25c0', name, at:[col,row] }] })
+   An inked pad under the buttons that sends the same keyboard events as the arrows and space (set window.GAME_KEYS = true
+   so the arrows play instead of turning the camera). ---------- */
+function mountKeypad(spec){
+  const host = document.getElementById('btns'); if (!host) return;
+  const css = document.createElement('style');
+  css.textContent = `.kpad{display:flex;align-items:center;gap:16px;margin-top:6px;padding:10px 12px;border:1.5px solid var(--ink);border-radius:14px;
+      background:var(--paper);box-shadow:0 3px 0 var(--ink);touch-action:none;user-select:none;-webkit-user-select:none}
+    .kpad .dp{display:grid;grid-template-columns:repeat(3,34px);grid-template-rows:repeat(var(--rows),34px);gap:3px}
+    .kpad .k{all:unset;box-sizing:border-box;display:flex;align-items:center;justify-content:center;width:34px;height:34px;cursor:pointer;
+      background:#fbf7ea;border:1.5px solid var(--ink);border-radius:7px;box-shadow:0 3px 0 var(--ink);color:var(--ink);font:700 13px ui-monospace,Menlo,monospace;
+      transition:transform .05s,box-shadow .05s,background .05s}
+    .kpad .hub{width:34px;height:34px;display:flex;align-items:center;justify-content:center}
+    .kpad .hub i{width:12px;height:12px;border-radius:50%;border:1.5px solid var(--ink);background:#e6e0d1}
+    .kpad .go{all:unset;box-sizing:border-box;width:62px;height:62px;border-radius:50%;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;
+      background:#e2483d;border:1.5px solid var(--ink);box-shadow:0 4px 0 var(--ink),inset 0 -5px 0 rgba(0,0,0,.18);color:#fff;font:800 12px ui-monospace,Menlo,monospace;letter-spacing:.06em;
+      transition:transform .05s,box-shadow .05s}
+    .kpad .go small{font:700 8px ui-monospace,Menlo,monospace;opacity:.85;letter-spacing:.08em;margin-top:2px}
+    .kpad .down{transform:translateY(2px);box-shadow:0 1px 0 var(--ink)}
+    .kpad .k.down{background:var(--accent,#f4b829)}
+    .kpad .go.down{transform:translateY(3px);box-shadow:0 1px 0 var(--ink),inset 0 -3px 0 rgba(0,0,0,.18)}
+    @media (max-width:560px){.kpad{gap:22px;padding:10px 16px}.kpad .dp{grid-template-columns:repeat(3,44px);grid-template-rows:repeat(var(--rows),44px)}
+      .kpad .k,.kpad .hub{width:44px;height:44px;font-size:15px}.kpad .go{width:74px;height:74px}}`;
+  document.head.appendChild(css);
+  const pad = document.createElement('div'); pad.className = 'kpad'; pad.setAttribute('role', 'group'); pad.setAttribute('aria-label', 'Keypad');
+  const dp = document.createElement('div'); dp.className = 'dp'; dp.style.setProperty('--rows', spec.rows);
+  const els = {};
+  for (const k of spec.keys){
+    const b = document.createElement('button'); b.className = 'k'; b.textContent = k.glyph; b.setAttribute('aria-label', k.name);
+    b.style.gridColumn = k.at[0] + 1; b.style.gridRow = k.at[1] + 1; dp.appendChild(b); els[k.key] = b; }
+  if (spec.hub){ const h = document.createElement('div'); h.className = 'hub'; h.innerHTML = '<i></i>'; h.style.gridColumn = spec.hub[0] + 1; h.style.gridRow = spec.hub[1] + 1; dp.appendChild(h); }
+  const go = document.createElement('button'); go.className = 'go'; go.innerHTML = `${spec.action}<small>SPACE</small>`; go.setAttribute('aria-label', spec.action);
+  els[' '] = go;
+  pad.append(dp, go); host.appendChild(pad);
+  const send = (type, key) => dispatchEvent(new KeyboardEvent(type, { key, bubbles: true }));
+  for (const [key, el] of Object.entries(els)){
+    let held = null;
+    el.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); if (held != null) return; held = e.pointerId;
+      try { el.setPointerCapture(e.pointerId); } catch (_) {} send('keydown', key); });
+    const release = e => { if (held == null || (e && e.pointerId !== held)) return; held = null; send('keyup', key); };
+    el.addEventListener('pointerup', release); el.addEventListener('pointercancel', release); el.addEventListener('lostpointercapture', release);
+    el.addEventListener('click', e => e.preventDefault());
+    el.addEventListener('keydown', e => { if (e.key === 'Enter'){ e.preventDefault(); send('keydown', key); setTimeout(() => send('keyup', key), 120); } });
+  }
+  // space belongs to the game: a button that still has the focus from a click must not be pressed by it too
+  addEventListener('keydown', e => { if (e.key === ' ' && e.target && e.target.closest && e.target.closest('button')) e.preventDefault(); }, true);
+  addEventListener('keyup', e => { if (e.key === ' ' && e.target && e.target.closest && e.target.closest('button')) e.preventDefault(); }, true);
+  // light the keys for real key presses too (and for the pad's own, which arrive the same way)
+  addEventListener('keydown', e => { const el = els[e.key]; if (el) el.classList.add('down'); });
+  addEventListener('keyup', e => { const el = els[e.key]; if (el) el.classList.remove('down'); });
+  addEventListener('blur', () => Object.values(els).forEach(el => el.classList.remove('down')));
+}
+
+</script>
+<script>
+/* 后装压缩式垃圾车 — exploded, working Colorfigure.
+   x = length (front bumper toward +x, tailgate at low x), y = width (+y = the truck's left / driver side, the side
+   seen at the default view), z = up. 1 unit = 5 cm: 8.9 m long, 2.5 m wide, 3.25 m to the warning lights.
+
+   HOW A REAR-LOADING COMPACTOR REALLY WORKS (checked against body specs and patents)
+   - Power: the engine drives the gearbox; a PTO (取力器) on the gearbox side turns a gear pump. The pump draws oil from
+     the tank on the frame rail and sends it along the frame to the multi-way valve (控制阀组) on the tailgate side;
+     the valve sends it to one pair of cylinders at a time and the return oil flows back to the tank.
+   - Bin lifter (挂桶式上料机构), bolted to the tailgate below the loading sill: the worker rolls a 240 L bin in, its lip
+     drops onto the comb and the clamp closes; the lift cylinders raise the carriage on the arms; the tip cylinders turn
+     the arms about the pivot shaft over the sill, the lid falls open and the refuse drops into the hopper (进料口).
+   - Packer in the tailgate (填装器): a slide plate (滑板) runs in two inclined guides, driven by two long slide
+     cylinders; a sweep blade / scraper (刮板) hangs from its lower edge on two sweep cylinders. Cycle: blade opens,
+     slide goes down, blade closes sweeping the hopper, slide goes up carrying the load into the body.
+   - The ejector (推板) inside the body is held by a telescopic cylinder against the load and gives way under back
+     pressure, so the load is packed hard between blade and ejector ("推实") and the ejector creeps forward as the body
+     fills. Full: two lift cylinders raise the tailgate on its top hinges, the ejector runs to the rear and pushes the
+     load out, then returns; the tailgate closes on its rubber seal (密封条).
+
+   PARTS (each fixed to the one named after it)
+   1 CHASSIS  cab-over cab (doors, windows, windscreen, wipers, grille, lamps, mirrors on arms, steps, roof beacon)
+              on the frame . engine (block, head, cover, sump, manifolds, turbo, fan, radiator, alternator, filters) on
+              the rails . gearbox + bell housing + PTO behind it . propshaft (2 pieces + centre bearing on a cross
+              member) to the first drive axle, inter-axle shaft to the second . front beam axle on leaf springs .
+              tandem drive axles (diffs, hubs) on a bogie spring with a trunnion on the rails . ladder frame (2 rails,
+              cross members) . 10 wheels (rims, hubs, nuts, tread) . bumper, fuel tank, muffler, battery box, air tanks
+   2 BODY     subframe on the rails . floor, roof, front wall, 2 side panels with ribs and chords . ejector + guide
+              shoes + telescopic cylinder from the front wall . tailgate on 2 top hinges, 2 lift cylinders from the body
+              sides . slide plate in guides, 2 slide cylinders . sweep blade, 2 sweep cylinders . seal round the rear
+              opening . mudguards + flaps on the body underside . reflective stripes, lamps
+   3 LIFTER   2 mount plates bolted to the tailgate under the sill + pivot shaft . 2 arms on the shaft . carriage with
+              comb and clamp sliding on the arms . 2 lift cylinders (arm foot to carriage) . 2 tip cylinders (mount
+              plate to the crank on the shaft) . green 240 L bin on its wheels
+   4 HYDRAULIC gear pump on the PTO . oil tank on brackets on the left rail (breather, sight glass, return filter) .
+              valve block with levers on the tailgate's left side . hoses pump -> valve -> every cylinder pair, return
+              -> tank, clipped along the rails, under the body floor and over the tailgate hinge
+   5 OTHER    control box on the body's front left . operation panel at the tailgate's rear left . loading-sill frame
+              (进料口) . safety: 2 beacons on the tailgate, roof beacon, emergency stops, side guard rails between the
+              axles on brackets from the rails */
+
+const CJKF = "ui-monospace,Menlo,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC','WenQuanYi Zen Hei',monospace";
+const CABW = { l:'#fbfaf5', m:'#e4e4dd', d:'#bfc2bc' };
+const GRN  = { l:'#80c556', m:'#5fa43c', d:'#376a22' };
+const GRND = { l:'#5fa43c', m:'#4a8a2e', d:'#2a5218' };
+const ORG  = { l:'#f7a83e', m:'#df842b', d:'#9c5414' };
+const BLU  = { l:'#6d8cf0', m:'#4766cf', d:'#28388a' };
+const CHS  = { l:'#62666c', m:'#43464b', d:'#25272b' };
+const TYRE = { l:'#4c4c4f', m:'#323235', d:'#1b1b1d' };
+const RIM  = { l:'#f1f2f0', m:'#c9ccca', d:'#8e9391' };
+const RED  = { l:'#f0614f', m:'#cf4131', d:'#88251a' };
+const ENG  = { l:'#5c6066', m:'#46494e', d:'#2d2f33' };
+const ALU  = { l:'#e9ecec', m:'#c3c9cb', d:'#8b9497' };
+const RUB  = { l:'#3d3d40', m:'#2a2a2c', d:'#161617' };
+const AMB = '#f6b73c', GLASS = '#bfe0ea', RFL = '#e8463a';
+const SYSC = ['', '#3b7be0', '#45a33a', '#ef8a1c', '#5a50d4', '#e0463a'];
+const SYSN = ['', '驾驶室与底盘', '垃圾箱', '上料机构', '液压系统', '其他部件'];
+const PNAME = ['', '驾驶室', '发动机', '变速箱', '传动轴', '前后桥', '车架', '车轮/轮胎', '箱体', '压缩装置', '推板', '侧板', '后门', '密封条',
+  '挂桶提升装置', '翻斗装置', '液压油缸', '连接架', '液压泵', '液压油箱', '控制阀组', '油管', '电控系统', '操作面板', '进料口', '安全装置'];
+const SYS_OF = n => n <= 7 ? 1 : n <= 13 ? 2 : n <= 17 ? 3 : n <= 21 ? 4 : 5;
+
+/* ---------- key dimensions (1 unit = 5 cm) ---------- */
+const YC = 25;
+const RAIL_Y = [16.4, 33.6], RAIL_T = 1.4, RZ0 = 16, RZ1 = 21.5;   // frame rails (outer faces), web thickness, bottom, top
+const WR = 10.5, AX_F = 150, AX_R = [62, 89];    // wheel radius, front axle, the two rear axles
+const BX0 = 40, BX1 = 134, BZ0 = 23, BZ1 = 63;   // body box (floor bottom .. roof top)
+const HINGE = [40, 64.5];                        // tailgate hinge (x, z)
+const PIV = [5.5, 28];                           // lifter pivot shaft (x, z)
+const EJ0 = 48, EJ1 = 112;                       // ejector x when empty / full
+const GATE_PROF = [[40,64.5],[22,65],[13,55],[9,42],[9,26],[10.5,19],[15,14.5],[26,13],[36,15],[40,19]];
+const CAB_PROF = [[141,27],[171,27],[172.5,30],[172.5,41],[171.8,44],[168.3,56],[165.8,60],[143,60],[141,58]];
+const GU0 = [23, 28], GU1 = [30, 46];            // slide guide: lower / upper position of the blade pivot
+
+/* ---------- small vector helpers ---------- */
+const vadd = (a, b) => [a[0]+b[0], a[1]+b[1], a[2]+b[2]], vsc = (a, k) => [a[0]*k, a[1]*k, a[2]*k];
+const lerp = (a, b, t) => a + (b - a)*t, clamp01 = t => Math.max(0, Math.min(1, t));
+const sstep = t => { t = clamp01(t); return t*t*(3 - 2*t); };
+// rotate p's (x, z) about c = [x, z] by a radians (x right, z up: positive = counter-clockwise seen from -y)
+const rotXZ = (p, c, a) => { const s2 = Math.sin(a), c2 = Math.cos(a), dx = p[0] - c[0], dz = p[2] - c[1];
+  return [c[0] + dx*c2 - dz*s2, p[1], c[1] + dx*s2 + dz*c2]; };
+const rotN = (n, a) => { const s2 = Math.sin(a), c2 = Math.cos(a); return [n[0]*c2 - n[2]*s2, n[1], n[0]*s2 + n[2]*c2]; };
+
+/* ---------- frames: every part is modelled where it sits on the assembled truck, in one of these frames ----------
+   ch   frame rails and all that hangs on them        cab   the cab
+   body subframe, box, ejector                        gate  tailgate (turns on the top hinges)
+   lift lifter mount (on the tailgate)                arm   the tipping arms (turn on the pivot shaft)
+   carr carriage + comb (slides up the arms)          bin   the green bin (hooked: rides the carriage)          */
+const FT = {}, FN = {}, FT0 = {};
+function makeFrames(st, e, T, N){
+  const ga = -st.gate*68*Math.PI/180, ta = -st.tip*135*Math.PI/180, lh = st.lift*7;
+  const cabO = vsc([30, 0, 46], e[1]), bodyO = vsc([0, 0, 56], e[2]), liftO = vsc([-38, 0, 6], e[3]);
+  T.ch = p => p; N.ch = n => n;
+  T.cab = p => vadd(p, cabO); N.cab = n => n;
+  T.body = p => vadd(p, bodyO); N.body = n => n;
+  T.gate = p => T.body(rotXZ(p, HINGE, ga)); N.gate = n => rotN(n, ga);
+  T.lift = p => vadd(T.gate(p), liftO); N.lift = N.gate;
+  T.arm = p => T.lift(rotXZ(p, PIV, ta)); N.arm = n => rotN(rotN(n, ta), ga);
+  T.carr = p => T.arm([p[0], p[1], p[2] + lh]); N.carr = N.arm;
+  const bx = -8*(1 - st.hook);
+  T.bin = p => st.hook >= 1 ? T.carr(p) : T.lift([p[0] + bx, p[1], p[2]]);
+  N.bin = n => st.hook >= 1 ? N.carr(n) : N.lift(n);
+}
+// FT: where every frame is now; FT0: the same with nothing taken apart (the hydraulic system, taken apart, keeps its
+// hoses in their assembled shape; left in place, its pieces follow whatever they are fixed to)
+function setFrames(st){ makeFrames(st, st.E, FT, FN); makeFrames(st, [0, 0, 0, 0, 0, 0], FT0, {}); }
+
+/* ---------- parts: built in local (assembled) coordinates through the current context, then sorted once ---------- */
+let PARTS = [], CX = null, GST = null;
+// sub-part pull directions (a separated system's part, clicked)
+const PULL = { 1:[16,0,10], 2:[0,40,4], 3:[0,36,2], 4:[0,30,0], 5:[0,0,0], 6:[0,-34,0], 7:[0,0,0], 8:[0,0,12], 9:[0,46,6], 10:[0,62,0],
+  11:[0,0,0], 12:[-18,0,0], 13:[-12,0,0], 14:[-12,0,0], 15:[-8,0,10], 16:[0,0,0], 17:[0,0,-6], 18:[0,16,0], 19:[0,14,0], 20:[0,14,0],
+  21:[0,0,-6], 22:[0,10,0], 23:[-6,10,0], 24:[-14,0,0], 25:[0,0,0] };
+// set the context for the parts that follow: frame, part number (1..25 decides the system), options
+//   o.xo   other-parts system: where this piece moves when its system is taken apart
+//   o.pull this piece's own pull direction when its part is clicked (wheels, side panels: outward)
+function use(fr, n, o = {}){
+  const st = GST, sys = SYS_OF(n);
+  let off = [0, 0, 0];
+  if (sys === 4) off = vadd(off, vsc([0, 40, -4], st.E[4]));
+  if (sys === 5 && o.xo) off = vadd(off, vsc(o.xo, st.E[5]));
+  const pv = o.pull || PULL[n], pk = st.pull[n] || 0;
+  if (pk && pv) off = vadd(off, vsc(pv, pk));
+  const k4 = st.E[4], tf = sys === 4 && k4 > 0 ? (p => { const a = FT0[fr](p), b = FT[fr](p); return [0,1,2].map(i => a[i] + (b[i] - a[i])*(1 - k4)); }) : FT[fr];
+  CX = { fr, n, sys, off, tf, shell: !!o.shell, wheel: !!o.wheel, T: p => vadd(tf(p), off), N: FN[fr] };
+}
+const wpt = p => CX.T(p);
+const wAt = (fr, p) => { const k4 = GST.E[4]; if (CX.sys !== 4 || !k4) return vadd(FT[fr](p), CX.off); const a = FT0[fr](p), b = FT[fr](p); return vadd([0,1,2].map(i => a[i] + (b[i] - a[i])*(1 - k4)), CX.off); };              // a point in another frame, with this part's offsets
+const wpd = (pts, close = true) => pd(pts.map(wpt), close);
+const fvis = n => vis(CX.N(n));
+const side = y => y > YC ? 1 : -1;
+function bboxOf(pts){ const a = [1e9,1e9,1e9], b = [-1e9,-1e9,-1e9];
+  for (const p of pts) for (let i = 0; i < 3; i++){ if (p[i] < a[i]) a[i] = p[i]; if (p[i] > b[i]) b[i] = p[i]; } return [a, b]; }
+// outward face planes of a convex solid between two rings (used to order a part against things outside it)
+function planesOf(A, B){
+  const n = A.length, cen = avg(A.concat(B)), pl = [];
+  const add = (nr, p) => { if (!isFinite(nr[0])) return; if (dot(nr, sub(p, cen)) < 0) nr = nr.map(v => -v); pl.push([nr, dot(nr, p)]); };
+  for (let i = 0; i < n; i++) add(norm(cross(sub(A[(i+1) % n], A[i]), sub(B[i], A[i]))), A[i]);
+  add(polyN(A), A[0]); add(polyN(B), B[0]);
+  return pl;
+}
+function push(svg, wp, o = {}){
+  const part = { svg, pts: wp, planes: o.planes, box: bboxOf(wp), sys: CX.sys, n: CX.n, shell: o.shell ?? CX.shell, wheel: CX.wheel, rank: o.rank ?? ((o.shell ?? CX.shell) ? 1 : 0) };
+  PARTS.push(part); return part;
+}
+const polyN = p => { let nx = 0, ny = 0, nz = 0;
+  for (let i = 0; i < p.length; i++){ const a = p[i], b = p[(i+1) % p.length]; nx += (a[1]-b[1])*(a[2]+b[2]); ny += (a[2]-b[2])*(a[0]+b[0]); nz += (a[0]-b[0])*(a[1]+b[1]); }
+  return norm([nx, ny, nz]); };
+// a convex solid between two world rings: side faces + the end caps that face the viewer, each shaded by its true normal
+function solid(A, B, m, w = .8, sh = tone){
+  const n = A.length, cen = avg(A.concat(B)); let s = '';
+  for (let i = 0; i < n; i++){
+    const a0 = A[i], a1 = A[(i+1) % n], b1 = B[(i+1) % n], b0 = B[i];
+    let nr = norm(cross(sub(a1, a0), sub(b0, a0))); if (!isFinite(nr[0])) continue;
+    if (dot(nr, sub(avg([a0, a1, b1, b0]), cen)) < 0) nr = nr.map(v => -v);
+    if (vis(nr)) s += shape([a0, a1, b1, b0], sh(nr, m), w);
+  }
+  const cn = polyN(A), nA = dot(cn, sub(avg(A), avg(B))) > 0 ? cn : cn.map(v => -v), nB = nA.map(v => -v);
+  if (vis(nA)) s += shape(A, sh(nA, m), w);
+  if (vis(nB)) s += shape(B, sh(nB, m), w);
+  return s;
+}
+// box in local coords (any frame; rotated frames are fine)
+function gB(x0, y0, z0, x1, y1, z1, m, w = .8, o = {}){
+  const A = [[x0,y0,z0],[x1,y0,z0],[x1,y1,z0],[x0,y1,z0]].map(wpt), Bt = [[x0,y0,z1],[x1,y0,z1],[x1,y1,z1],[x0,y1,z1]].map(wpt);
+  return push(solid(A, Bt, m, w, o.sh || tone) + (o.deco ? o.deco() : '') + hullInk([...A, ...Bt], o.ink ?? 1.4), [...A, ...Bt], { ...o, planes: planesOf(A, Bt) });
+}
+// prism: a convex profile swept along an axis. axis 'y': profile (x, z); 'x': profile (y, z); 'z': profile (x, y)
+function gPr(prof, axis, c0, c1, m, o = {}){
+  const mk = c => prof.map(([u, v]) => wpt(axis === 'y' ? [u, c, v] : axis === 'x' ? [c, u, v] : [u, v, c]));
+  const A = mk(c0), Bt = mk(c1);
+  return push(solid(A, Bt, m, o.w ?? .8, o.sh || tone) + (o.deco ? o.deco() : '') + hullInk([...A, ...Bt], o.ink ?? 2), [...A, ...Bt], { ...o, planes: planesOf(A, Bt) });
+}
+// cylinder / rod between two local points (radius r, o.r1 at b)
+function gR(a, b, r, m, w = .7, o = {}){
+  const A = o.world ? a : wpt(a), Bp = o.world ? b : wpt(b), r1 = o.r1 ?? r, d = norm(sub(Bp, A)), u = norm(cross(d, Math.abs(d[2]) < .9 ? [0,0,1] : [1,0,0])), v = cross(d, u), pts = [];
+  for (const [e, rr] of [[A, r], [Bp, r1]]) for (let i = 0; i < 8; i++){ const t = i/8*2*Math.PI; pts.push([0,1,2].map(k => e[k] + rr*(Math.cos(t)*u[k] + Math.sin(t)*v[k]))); }
+  // planes from the circumscribed octagon, so the true round part is always inside them
+  const kc = 1/Math.cos(Math.PI/8), oct = pts.map((q, i) => { const e = i < 8 ? A : Bp; return [0,1,2].map(k => e[k] + (q[k] - e[k])*kc); });
+  return push(rod(A, Bp, r, m, o.sh || toneI, w, r1, o.sides || 14) + (o.deco ? o.deco() : ''), pts, { ...o, planes: planesOf(oct.slice(0, 8), oct.slice(8)) });
+}
+// hydraulic cylinder: barrel from a toward b (length bl), chromed rod for the rest
+function gCyl(a, b, rb, bl, m, o = {}){
+  if (!o.world){ a = wpt(a); b = wpt(b); }
+  const L = Math.hypot(...sub(b, a)), d = sub(b, a).map(v => v/L), bl2 = Math.min(bl, L - .6), e = vadd(a, vsc(d, bl2)), ow = { ...o, world: true };
+  const p1 = gR(a, e, rb, m, .8, ow), p2 = gR(vadd(e, vsc(d, -.4)), b, rb*.45, ALU, .6, ow);
+  return [p1, p2];
+}
+// hose along points (a point may be {fr, p} to sit in another frame), cut into pieces so it sorts with solids;
+// while oil flows a bright dash runs along it (dir -1: the other way)
+function gHose(pts, flow, dir = 1, wd = .55){
+  const W = pts.map(p => p.fr ? wAt(p.fr, p.p) : wpt(p));
+  let acc = 0;
+  for (let i = 0; i < W.length - 1; i++){
+    const a = W[i], b = W[i+1], d2 = pd([a, b], false), ln = Math.hypot(...sub(b, a));
+    let s = `<path d="${d2}" fill="none" stroke="${INK}" style="stroke-width:${f(wd*2 + .45)}" stroke-linecap="round"/><path d="${d2}" fill="none" stroke="#2f3a5c" style="stroke-width:${f(wd*2)}" stroke-linecap="round"/>`;
+    if (flow > 0) s += `<path d="${d2}" fill="none" stroke="#86c8ff" style="stroke-width:${f(wd*1.1)}" stroke-dasharray="2.2 2.4" stroke-dashoffset="${f(acc - dir*GST.clock*16)}" stroke-linecap="round" opacity="${f(flow)}"/>`;
+    acc += ln;
+    const bb = bboxOf([a, b]); bb[0] = bb[0].map(v => v - wd); bb[1] = bb[1].map(v => v + wd);
+    PARTS.push({ svg: s, pts: [a, b, vadd(a, [0, 0, .01]), vadd(b, [0, 0, .01])], box: bb, sys: 4, n: 21, shell: false, rank: 0, hose: true });
+  }
+}
+// decoration on a local plane face: draws fn() only while the face (local normal n) faces the viewer
+const onF = (n, fn) => fvis(n) ? fn() : '';
+const dpoly = (pts, col, w = .6) => fill(wpd(pts), col) + (w ? ink(wpd(pts), w) : '');
+const dline = (pts, w = .6, col = INK) => `<path d="${wpd(pts, false)}" fill="none" stroke="${col}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`;
+
+/* ================= 1 驾驶室与底盘: frame, axles, springs, wheels, engine, gearbox, shafts (cab in c_cab.js) ================= */
+// one tyre on its rim: centre (x, yc), outer face toward sgn; tread chevrons on the part of the tread facing the viewer
+function wheel(x, yc, sgn, rimOut){
+  const tw = 2.7, z = WR;
+  use('ch', 7, { pull: [0, 12*sgn, 0], wheel: true });
+  gR([x, yc - tw, z], [x, yc + tw, z], WR, TYRE, 1, { sides: 26, sh: tone, deco: () => {
+    let s = '';
+    for (let i = 0; i < 30; i++){ const a = i/30*2*Math.PI, c2 = Math.cos(a), s2 = Math.sin(a);
+      if (!fvis([c2, 0, s2])) continue;
+      const r = WR + .02, P1 = (dy, da) => [x + r*Math.cos(a + da), yc + dy, z + r*Math.sin(a + da)];
+      s += dline([P1(-tw + .3, 0), P1(-.2, .07), P1(tw - .3, 0)], .55, '#111');
+    }
+    // the sidewall facing the viewer: a rim (outer) or the dark back of the rim (inner)
+    for (const sg of [-1, 1]){ if (!fvis([0, sg, 0])) continue;
+      const yy = yc + sg*(tw + .02), out = sg === sgn && rimOut;
+      s += dpoly(on(([u, v]) => [u, yy, v], ellUV(x, z, WR*.86, WR*.86, 26)), mix(TYRE.m, '#000', .1), .4);
+      if (!out) s += dpoly(on(([u, v]) => [u, yy, v], ellUV(x, z, 6.2, 6.2, 22)), '#26272a', .5);
+    }
+    return s; } });
+  if (!rimOut) return;
+  const yo = yc + sgn*tw;
+  gR([x, yo + sgn*.02, z], [x, yo + sgn*.5, z], 6.4, RIM, .8, { sides: 22, deco: () => {
+    if (!fvis([0, sgn, 0])) return '';
+    const yy = yo + sgn*.52; let s = '';
+    for (let i = 0; i < 8; i++){ const a = i/8*2*Math.PI;   // hand holes in the disc
+      s += dpoly(on(([u, v]) => [u, yy, v], ellUV(x + 4.3*Math.cos(a), z + 4.3*Math.sin(a), .9, .9, 8)), '#5d6264', .3); }
+    return s; } });
+  gR([x, yo + sgn*.5, z], [x, yo + sgn*1.6, z], 2.6, RIM, .7, { r1: 2.1, sides: 14, deco: () => {
+    if (!fvis([0, sgn, 0])) return ''; let s = '';
+    for (let i = 0; i < 8; i++){ const a = i/8*2*Math.PI, yy = yo + sgn*.55;
+      s += dpoly(on(([u, v]) => [u, yy, v], ellUV(x + 3.3*Math.cos(a), z + 3.3*Math.sin(a), .38, .38, 6)), '#3b3f42', 0); }
+    return s; } });
+}
+function leafPack(x0, x1, y0, y1, zb, leaves, up){
+  for (let i = 0; i < leaves; i++){ const sh = (x1 - x0)*i*.13, z0 = up ? zb + i*.9 : zb - (i + 1)*.9;
+    gB(x0 + sh, y0, z0, x1 - sh, y1, z0 + .85, CHS, .5, { ink: .8 }); }
+}
+function buildChassis(st){
+  /* frame: two C rails (web + flanges opening inward), cross members, cab mounts, bumper */
+  use('ch', 6);
+  for (const [yo, sg] of [[RAIL_Y[0], 1], [RAIL_Y[1], -1]]){
+    const yi = yo + sg*.6, yf = yo + sg*1.6;
+    gB(24, Math.min(yo, yi), RZ0, 172, Math.max(yo, yi), RZ1, CHS, .7, { ink: 1.6 });
+    gB(24, Math.min(yi, yf), RZ1 - .5, 172, Math.max(yi, yf), RZ1, CHS, .5, { ink: .9 });
+    gB(24, Math.min(yi, yf), RZ0, 172, Math.max(yi, yf), RZ0 + .5, CHS, .5, { ink: .9 });
+  }
+  for (const xc of [27, 50, 75.5, 104, 138, 167]) gB(xc - 1, 17, 17.5, xc + 1, 33, 20.5, CHS, .6, { ink: 1 });
+  for (const xc of [143, 168]) for (const y of [17.2, 31.4]) gB(xc - 1.3, y, RZ1, xc + 1.3, y + 1.4, 27, RUB, .5, { ink: .8 });   // cab mounts
+  // front bumper on the rail ends, with fog lamps, tow pin and the front plate
+  gB(171.6, 1, 12, 175.6, 49, 20, CHS, .8, { ink: 2, deco: () => onF([1,0,0], () => {
+    let s = '';
+    for (const yy of [5, 45]) s += dpoly(on(([u, v]) => [175.65, u, v], ellUV(yy, 16, 1.6, 1.3, 12)), '#f6efc8', .5);
+    s += dpoly([[175.65, 19.2, 13.2], [175.65, 30.8, 13.2], [175.65, 30.8, 17.6], [175.65, 19.2, 17.6]], '#f2c230', .6);
+    const tp = P(...wpt([175.7, 25, 14.6])), U = Dv(...CX.N([0,-1,0])), V = Dv(...CX.N([0,0,-1]));
+    s += `<text transform="${txM(tp, U, V)}" font-size="2.6" fill="${INK}" text-anchor="middle" font-family="${CJKF}" font-weight="800">粤B·D8246</text>`;
+    return s; }) });
+  /* front axle: beam, king pins, tie rod, steering arm; leaf springs with hangers */
+  use('ch', 5);
+  gB(AX_F - 1, 8.5, 8.6, AX_F + 1, 41.5, 10.8, CHS, .7, { ink: 1.4 });
+  for (const y of [8.6, 41.4]) gR([AX_F, y, 7.6], [AX_F, y, 13.2], 1.1, CHS, .6);
+  gR([AX_F - 3, 9.5, 9], [AX_F - 3, 40.5, 9], .45, CHS, .5);
+  for (const yy of [4.5, 45.5]) gR([AX_F, yy + (yy < YC ? 2.9 : -2.9), WR], [AX_F, yy < YC ? 8.6 : 41.4, WR], 1.3, CHS, .5);
+  for (const [y0, y1] of [[16.6, 19], [31, 33.4]]){
+    leafPack(140, 160, y0, y1, 14.9, 4, false);
+    for (const xh of [140.5, 159.5]) gB(xh - .7, y0, 14.9, xh + .7, y1, RZ0, CHS, .5, { ink: .8 });
+    for (const xu of [148.6, 151.4]) gB(xu - .3, y0 - .2, 10.8, xu + .3, y1 + .2, 14.3, ALU, .4, { ink: .6 });   // U-bolts
+  }
+  /* tandem drive axles: housings, diffs, hub drums; bogie springs and trunnions */
+  for (const ax of AX_R){
+    gR([ax, 7.5, WR], [ax, 42.5, WR], 1.5, CHS, .7, { sides: 12 });
+    gR([ax - 3.4, YC, 11], [ax + 2.4, YC, 11], 4.3, CHS, .8, { sides: 18, r1: 3.6 });
+    gR([ax + 2.4, YC, 11.3], [ax + 5, YC, 11.6], 1.9, CHS, .6, { r1: 1.5 });
+    for (const yy of [9.6, 40.4]) gR([ax, yy - 1.6, WR], [ax, yy + 1.6, WR], 4.2, ENG, .6, { sides: 16 });
+  }
+  for (const [y0, y1] of [[16.6, 19], [31, 33.4]]){
+    leafPack(63, 88, y0, y1, 12.1, 3, true);
+    gB(73.5, y0 - .4, 14.8, 77.5, y1 + .4, RZ0, CHS, .6, { ink: 1 });                       // trunnion bracket
+    gR([75.5, y0 - .8, 15.2], [75.5, y1 + .8, 15.2], .9, ALU, .5);
+  }
+  /* wheels: singles in front, duals on both drive axles */
+  for (const yy of [4.5, 45.5]) wheel(AX_F, yy, side(yy), true);
+  for (const ax of AX_R) for (const sg of [-1, 1]){ wheel(ax, YC + sg*21.8, sg, true); wheel(ax, YC + sg*15.8, sg, false); }
+  /* engine on its mounts between the rails, under the cab */
+  use('ch', 2);
+  gB(142, 20, 13.4, 154, 30, 16.5, ENG, .6, { ink: 1 });                                    // sump
+  gB(140, 19, 16.5, 156, 31, 28.5, ENG, .7, { ink: 1.8, deco: () => onF([0,1,0], () => { let s = '';
+    for (let xx = 142; xx < 155; xx += 2.6) s += dline([[xx, 31.02, 18], [xx, 31.02, 27]], .4, '#24262a'); return s; }) });   // block ribs
+  gB(140.5, 19.5, 28.5, 155.5, 30.5, 31, ENG, .6, { ink: 1 });                                // cylinder head
+  gB(141, 20.5, 31, 155, 29.5, 32.8, ALU, .6, { ink: 1, deco: () => onF([0,0,1], () => { let s = '';
+    for (let xx = 143; xx < 154; xx += 2.2) s += dpoly(on(PZ(32.82), ellUV(xx, 25, .5, .5, 8)), '#7b8487', 0); return s; }) });   // valve cover + bolts
+  gB(142, 30.6, 25, 154, 32, 28, ALU, .5, { ink: .9 });                                      // intake manifold
+  gB(142, 18, 24, 154, 19, 27, matOf('#9a6a48'), .5, { ink: .9 });                           // exhaust manifold
+  gR([139, 13.6, 27], [139, 18.2, 27], 2.2, matOf('#9a6a48'), .6);                            // turbo
+  gR([154.5, 33.2, 26], [151, 33.2, 26], 1.6, ALU, .5);                                       // alternator
+  gR([146, 32.4, 22.2], [146, 32.4, 24.8], 1.1, matOf('#e2c33a'), .5);                        // oil filter
+  for (const y of [18, 31]) gB(144, y, 20, 147, y + 1, RZ1 + .4, RUB, .4, { ink: .6 });       // engine mounts
+  gR([156.4, YC, 23], [157.3, YC, 23], 6.2, ENG, .6, { sides: 20, deco: () => { let s = '';  // fan
+    for (const sg of [-1, 1]) if (fvis([sg, 0, 0])) for (let i = 0; i < 6; i++){ const a = i/6*2*Math.PI, xx = sg > 0 ? 157.32 : 156.38;
+      s += dline([[xx, YC + 1.2*Math.cos(a), 23 + 1.2*Math.sin(a)], [xx, YC + 5.6*Math.cos(a + .35), 23 + 5.6*Math.sin(a + .35)]], .7, '#8c9396'); } return s; } });
+  gB(158, 18.5, 15, 160.4, 31.5, 34, ENG, .7, { ink: 1.4, deco: () => onF([1,0,0], () => { let s = '';   // radiator core
+    for (let z = 16; z < 33.5; z += 1.1) s += dline([[160.42, 19, z], [160.42, 31, z]], .3, '#202226'); return s; }) });
+  // exhaust: turbo down pipe outside the right rail to the muffler, tail pipe out to the side
+  gR([138, 15, 25], [134, 11, 18.6], .8, matOf('#9a6a48'), .5);
+  gR([137.5, 9, 15], [123.5, 9, 15], 3.6, ALU, .8, { sides: 16 });
+  gR([123.5, 9, 14], [121.5, 4, 12.5], .8, ALU, .5);
+  /* gearbox: bell housing, case, tail housing, shift tower, PTO on its left side */
+  use('ch', 3);
+  gR([140, YC, 22], [136, YC, 20.5], 7, ENG, .8, { r1: 5.2, sides: 18 });
+  gB(124, 20, 15.5, 136, 30, 25, ENG, .7, { ink: 1.6 });
+  gB(129, 23, 25, 133, 27, 28, ENG, .5, { ink: .8 });
+  gR([124, YC, 19], [121.5, YC, 18.5], 2, ENG, .5);
+  gB(124, 30, 15.5, 129, 31.6, 20, ALU, .5, { ink: .9 });                                     // PTO
+  /* propshaft: gearbox -> centre bearing (on the x 104 cross member) -> first diff; inter-axle shaft -> second diff */
+  use('ch', 4);
+  const sh1 = [121.4, YC, 18.4], cb = [104, YC, 16.6], d1 = [AX_R[1] + 5, YC, 11.6], d1r = [AX_R[1] - 3.4, YC, 11], d2 = [AX_R[0] + 5, YC, 11.6];
+  gR(sh1, cb, .95, ALU, .6, { sides: 12 });
+  gR(cb, d1, .95, ALU, .6, { sides: 12 });
+  gR(d1r, d2, .85, ALU, .6, { sides: 12 });
+  for (const p of [sh1, d1, d2, d1r]) gB(p[0] - .7, p[1] - 1.3, p[2] - 1.3, p[0] + .7, p[1] + 1.3, p[2] + 1.3, CHS, .4, { ink: .7 });   // U-joint yokes
+  gB(102.8, 22.5, 15.4, 105.2, 27.5, 17.8, RUB, .4, { ink: .8 });                             // centre bearing
+  gB(103.4, 22.5, 17.8, 104.6, 27.5, 17.5 + 0.01, CHS);
+  /* fuel tank (right) and battery box (left) on brackets from the rails; front fenders over the front wheels */
+  use('ch', 6);
+  gPr(rrUV(5, 9.5, 15.5, 20, 2.6, 4), 'x', 101, 121, ALU, { ink: 1.8, deco: () => { let s = '';
+    for (const xx of [105, 117]) if (fvis([0,-1,0]) || fvis([0,0,1])) s += dline([[xx, 5.05, 12], [xx, 5.05, 17.5], [xx, 7.6, 20.05], [xx, 15.4, 20.05]], .9, '#4a4f52');
+    if (fvis([0,0,1])) s += dpoly(on(PZ(20.06), ellUV(111, 10, 1.2, 1.2, 10)), '#3b3f42', .4);
+    return s; } });
+  for (const xx of [105, 117]) gB(xx - .8, 15.5, 15, xx + .8, RAIL_Y[0], 20.5, CHS, .4, { ink: .8 });
+  gB(124, 34.4, 12, 135, 43, 19.5, CHS, .7, { ink: 1.6, deco: () => onF([0,1,0], () =>
+    dpoly([[126, 43.05, 13.5], [133, 43.05, 13.5], [133, 43.05, 18], [126, 43.05, 18]], '#55595e', .5)) });
+  for (const xx of [126, 133]) gB(xx - .6, RAIL_Y[1], 17, xx + .6, 34.4, 19.5, CHS, .4, { ink: .7 });
+  for (const yy of [4.5, 45.5]){ const y0 = yy - 3.4, y1 = yy + 3.4;
+    for (let i = 0; i < 6; i++){ const a0 = (15 + i*25)*Math.PI/180, a1 = (15 + (i + 1)*25)*Math.PI/180, r0 = 11.7, r1 = 12.3;
+      const q = [[AX_F + r0*Math.cos(a0), WR + r0*Math.sin(a0)], [AX_F + r1*Math.cos(a0), WR + r1*Math.sin(a0)], [AX_F + r1*Math.cos(a1), WR + r1*Math.sin(a1)], [AX_F + r0*Math.cos(a1), WR + r0*Math.sin(a1)]];
+      gPr(q, 'y', y0, y1, CHS, { w: .5, ink: .9 }); }
+    gB(AX_F - .8, yy < YC ? y1 : RAIL_Y[1], 19.5, AX_F + .8, yy < YC ? RAIL_Y[0] : y0, 21, CHS, .4, { ink: .7 });   // fender stay
+  }
+}
+
+/* ================= 1 驾驶室: cab-over cab on four mounts; windows, doors, lamps, mirrors ================= */
+// text lying on a local plane (origin p, reading direction u, down direction v as local vectors)
+const gTxt = (p, u, v, str, size, col = INK, wt = 800) => { const o = P(...wpt(p));
+  return `<text transform="${txM(o, Dv(...CX.N(u)), Dv(...CX.N(v)))}" font-size="${size}" fill="${col}" text-anchor="middle" font-family="${CJKF}" font-weight="${wt}">${str}</text>`; };
+function buildCab(st){
+  use('cab', 1);
+  // seats, dashboard and steering wheel: inside the shell, seen in see-through
+  for (const [y0, y1] of [[29, 42], [8, 21]]){
+    gB(146, y0, 27, 154, y1, 33, RUB, .5, { ink: .9 });
+    gB(144, y0, 33, 146.5, y1, 45, RUB, .5, { ink: .9 });
+  }
+  gB(164, 4, 34, 169.5, 46, 41, ENG, .5, { ink: 1 });
+  gR([163, 36, 41.5], [164.5, 36, 39.6], 1, ENG, .5);
+  gR([162.8, 36, 42.2], [163.3, 36, 41.6], 4, RUB, .6, { sides: 18 });
+  const wsN = norm([12, 0, 3.5]);
+  const wsP = (t, y, e = .05) => [171.8 - 3.5*t + wsN[0]*e, y, 44 + 12*t + wsN[2]*e];
+  gPr(CAB_PROF, 'y', 2, 48, CABW, { shell: true, ink: 2.6, deco: () => {
+    let s = '';
+    // front: grille, headlamps, turn lamps, badge
+    s += onF([1,0,0], () => {
+      let d = dpoly([[172.55, 13, 31.5], [172.55, 37, 31.5], [172.55, 37, 40], [172.55, 13, 40]], '#3a3d42', .8);
+      for (let z = 33; z < 40; z += 1.6) d += dline([[172.6, 13.6, z], [172.6, 36.4, z]], .7, '#8d9499');
+      for (const [ya, yb] of [[3.5, 10.5], [39.5, 46.5]]){
+        d += dpoly(on(([u, v]) => [172.55, u, v], rrUV(ya, 31.4, yb, 36.4, 1.2, 3)), '#d9e7ee', .8);
+        d += dpoly(on(([u, v]) => [172.6, u, v], ellUV((ya + yb)/2 + (ya < YC ? 1.2 : -1.2), 33.9, 1.6, 1.6, 12)), '#fff8d8', .5);
+        d += dpoly(on(([u, v]) => [172.55, u, v], rrUV(ya, 37, yb, 38.8, .6, 2)), AMB, .6);
+      }
+      d += dpoly(on(([u, v]) => [172.6, u, v], ellUV(25, 41.6 - 1.2, 1.3, 1.3, 12)), '#c8ccce', .6);
+      return d; });
+    // windscreen with its wipers
+    s += onF(wsN, () => {
+      const gl = [wsP(.07, 4), wsP(.07, 46), wsP(.93, 45), wsP(.93, 5)];
+      let d = dpoly(gl, GLASS, 1.1) + dpoly([wsP(.55, 7, .07), wsP(.85, 14, .07), wsP(.85, 19, .07), wsP(.55, 9, .07)], '#ffffff', 0).replace('<path', '<path opacity=".45"');
+      d += dline([wsP(.1, 9, .1), wsP(.32, 21, .1)], .9) + dline([wsP(.1, 28, .1), wsP(.32, 40, .1)], .9);
+      return d; });
+    // both sides: door, door window, quarter window, handle, steps in the skirt
+    for (const sg of [-1, 1]){ const yy = sg > 0 ? 48.05 : 1.95;
+      s += onF([0, sg, 0], () => {
+        let d = dline([[150, yy, 28], [150, yy, 57], [166.2, yy, 57], [168, yy, 49], [169.6, yy, 41], [169.6, yy, 28]], 1);
+        d += dpoly([[152, yy, 44], [166, yy, 44], [166, yy, 52], [165, yy, 55.5], [152, yy, 55.5]], GLASS, .9);
+        d += dpoly([[143.5, yy, 46], [148.5, yy, 46], [148.5, yy, 55.5], [143.5, yy, 55.5]], GLASS, .8);
+        d += dpoly([[153, yy + sg*.05, 40.5], [156.5, yy + sg*.05, 40.5], [156.5, yy + sg*.05, 41.6], [153, yy + sg*.05, 41.6]], '#9aa1a4', .5);
+        d += dline([[141.5, yy, 31], [171.5, yy, 31]], .5, '#9aa1a4');
+        return d; });
+    }
+    // rear wall: small rear window
+    s += onF([-1,0,0], () => dpoly([[140.95, 19, 48], [140.95, 31, 48], [140.95, 31, 55], [140.95, 19, 55]], GLASS, .8));
+    s += onF([0,0,1], () => dpoly([[148, 18, 60.05], [156, 18, 60.05], [156, 32, 60.05], [148, 32, 60.05]], CABW.m, .6));   // roof hatch
+    return s; } });
+  // lower front skirt (steps behind its sides, the air intake slots in front)
+  gB(161, 2, 20, 172.5, 48, 27, CABW, .8, { shell: true, ink: 2, deco: () => {
+    let s = onF([1,0,0], () => { let d = ''; for (let z = 21.3; z < 26; z += 1.4) d += dpoly([[172.55, 15, z], [172.55, 35, z], [172.55, 35, z + .7], [172.55, 15, z + .7]], '#3a3d42', 0); return d; });
+    for (const sg of [-1, 1]){ const yy = sg > 0 ? 48.05 : 1.95;
+      s += onF([0, sg, 0], () => dpoly([[162.5, yy, 21.5], [169.5, yy, 21.5], [169.5, yy, 23.4], [162.5, yy, 23.4]], '#2c2e32', .6)
+        + dpoly([[162.5, yy, 24.6], [169.5, yy, 24.6], [169.5, yy, 26.3], [162.5, yy, 26.3]], '#2c2e32', .6)); }
+    return s; } });
+  // sun visor and the roof marker lamps
+  gPr([[166, 59.6], [170.6, 57.4], [170.9, 58.1], [166.4, 60.3]], 'y', 3, 47, CABW, { w: .6, ink: 1.2 });
+  for (const yy of [17, 25, 33]) gB(163.4, yy - 1.1, 60, 165, yy + 1.1, 60.9, matOf(AMB), .4, { ink: .7 });
+  // mirrors on their arms, grab handles by the doors
+  for (const sg of [-1, 1]){ const ye = sg > 0 ? 48 : 2, yo = ye + sg*4.4, ya = Math.min(ye + sg*2.4, yo), yb = Math.max(ye + sg*2.4, yo);
+    gR([168.4, ye, 51], [170.4, ye + sg*3.4, 52.4], .35, RUB, .4);
+    gR([169.2, ye, 41], [170.4, ye + sg*3.4, 40], .35, RUB, .4);
+    gB(169.6, ya, 41.2, 171.2, yb, 52.6, RUB, .6, { ink: 1.1, deco: () => onF([1,0,0], () => '') + onF([-1,0,0], () =>
+      dpoly([[169.55, ya + .4, 41.8], [169.55, yb - .4, 41.8], [169.55, yb - .4, 52], [169.55, ya + .4, 52]], '#cfe3ec', .5)) });
+    gB(169.8, ya + .3, 37, 171, yb - .3, 40, RUB, .5, { ink: .8 });
+    gR([167, ye + sg*.5, 30], [167, ye + sg*.5, 44], .35, ALU, .4);
+  }
+}
+
+/* ================= 2 垃圾箱: subframe, box, side panels, ejector, tailgate with packer, seal; refuse ================= */
+const GAR = ['#8a6a45', '#6f7a52', '#c9bc98', '#3d3f45', '#e2ddcf', '#5d86a8', '#a0583c', '#d4a84a'];
+const rnd = i => { const x = Math.sin(i*127.1 + 311.7)*43758.5453; return x - Math.floor(x); };
+const GARM = d => ({ l: mix('#9b7d55', '#5e4a33', d), m: mix('#7d6243', '#4a3a28', d), d: mix('#4f3d29', '#2c2218', d) });
+// scattered refuse on a local face: plane(u, v) -> point, count lumps inside [u0,u1] x [v0,v1]
+function lumps(plane, u0, u1, v0, v1, cnt, seed){
+  let s = '';
+  for (let i = 0; i < cnt; i++){ const u = lerp(u0, u1, rnd(seed + i*3)), v = lerp(v0, v1, rnd(seed + i*3 + 1)), r = .6 + 1.1*rnd(seed + i*3 + 2);
+    const ru = Math.min(r, u - u0, u1 - u), rv = Math.min(r*.75, v - v0, v1 - v); if (ru < .25 || rv < .25) continue;
+    s += dpoly(ellUV(u, v, ru, rv, 7).map(([a, b]) => plane(a, b)), GAR[(seed + i) % GAR.length], .3); }
+  return s;
+}
+// a loose heap of refuse (small rough boxes) around local centre c, n pieces, spread r
+function heap(c, n, r, seed, sc = 1){
+  for (let i = 0; i < n; i++){ const a = rnd(seed + i)*2*Math.PI, rr = r*Math.sqrt(rnd(seed + i + 40)), h = (.9 + rnd(seed + i + 80)*1.4)*sc;
+    const x = c[0] + rr*Math.cos(a), y = c[1] + rr*Math.sin(a)*2.2, z = c[2] + rnd(seed + i + 120)*r*.5;
+    gB(x - h*.6, y - h*.7, z, x + h*.6, y + h*.7, z + h, matOf(GAR[(seed + i) % GAR.length]), .3, { ink: .5 }); }
+}
+function buildBody(st){
+  const ej = st.ej;
+  /* subframe on the frame rails */
+  use('body', 8);
+  for (const [y0, y1] of [[16.4, 18.4], [31.6, 33.6]]) gB(BX0 + 1, y0, RZ1, BX1, y1, BZ0, GRND, .6, { ink: 1.2 });
+  /* box: rear ring, floor, roof, front wall, chords, roof ribs, hinge brackets */
+  const shell = { shell: true };
+  use('body', 8, shell);
+  gB(42.6, 2, BZ0, BX1 - 1, 48, BZ0 + 1, GRND, .7, { ink: 1.6 });
+  gB(42.6, 2, BZ1 - 1, BX1 - 1, 48, BZ1, GRN, .7, { ink: 1.8 });
+  gB(BX1 - 1, 1.2, BZ0, BX1, 48.8, BZ1, GRN, .8, { ink: 2.2, deco: () => onF([1,0,0], () => { let s = '';
+    for (const yy of [10, 25, 40]) s += dline([[BX1 + .05, yy, BZ0 + 1], [BX1 + .05, yy, BZ1 - 1]], .9, GRN.d); return s; }) });
+  for (const [y0, y1] of [[1.2, 3], [47, 48.8]]){
+    gB(40.6, y0, BZ0 - .5, 42.6, y1, BZ1 + .6, GRN, .7, { ink: 1.4 });
+    gB(42.6, y0 < YC ? 1.2 : 48, BZ0, BX1 - 1, y0 < YC ? 2 : 48.8, BZ0 + 2.5, GRND, .6, { ink: 1.1, deco: () => {
+      const yy = y0 < YC ? 1.15 : 48.85, sg = y0 < YC ? -1 : 1; let s = '';
+      s += onF([0, sg, 0], () => { let d = ''; for (let x = 46; x < 132; x += 6) d += dpoly([[x, yy, BZ0 + .6], [x + 3, yy, BZ0 + .6], [x + 3, yy, BZ0 + 1.9], [x, yy, BZ0 + 1.9]], (x/6) % 2 < 1 ? RFL : '#f4f1ea', 0); return d; });
+      return s; } });
+    gB(42.6, y0 < YC ? 1.2 : 48, BZ1 - 2.5, BX1 - 1, y0 < YC ? 2 : 48.8, BZ1, GRND, .6, { ink: 1.1 });
+  }
+  gB(40.6, 1.2, BZ1 - 1.2, 42.6, 48.8, BZ1 + .6, GRN, .7, { ink: 1.3 });
+  for (const x of [56, 76, 96, 116]) gB(x - .7, 2, BZ1, x + .7, 48, BZ1 + .7, GRND, .5, { ink: .9 });
+  for (const yy of [4.5, 45.5]){ gB(38.5, yy - 1, BZ1 - .4, 43, yy + 1, 66.2, GRND, .5, { ink: 1 }); }
+  // amber side marker lamps on the bottom chords
+  use('body', 8);
+  for (const x of [60, 90, 120]) for (const yy of [.8, 48.8]) gB(x - .8, yy, 24, x + .8, yy + .4, 25, matOf(AMB), .3, { ink: .5 });
+  /* side panels (侧板) with their vertical ribs */
+  for (const [y0, y1, sg] of [[2, 3, -1], [47, 48, 1]]){
+    use('body', 11, { shell: true, pull: [0, 14*sg, 0] });
+    gB(42.6, y0, BZ0 + 1, BX1 - 1, y1, BZ1 - 1, GRN, .8, { ink: 2, deco: () => onF([0, sg, 0], () => {
+      const yy = sg > 0 ? 48.05 : 1.95; let d = '';
+      for (let x = 44; x < 131; x += 5.4) d += dpoly([[x, yy, 28], [x + 2.7, yy, 28], [x + 2.7, yy, 29.3], [x, yy, 29.3]], Math.round(x/5.4) % 2 ? RFL : '#f4f1ea', 0);
+      return d; }) });
+    for (const x of [52, 66, 80, 94, 108, 122]) gB(x - .7, sg > 0 ? 48 : 1.2, BZ0 + 2.5, x + .7, sg > 0 ? 48.8 : 2, BZ1 - 2.5, GRND, .5, { ink: 1 });
+  }
+  /* mudguards and flaps over the tandem, hung under the box */
+  use('body', 8);
+  for (const [y0, y1] of [[.2, 13.6], [36.4, 49.8]]){
+    gB(49, y0, 22.3, 102, y1, 22.9, CHS, .5, { ink: 1.2 });
+    gB(101.4, y0, 16, 102, y1, 22.3, CHS, .4, { ink: .9 });
+    gB(49, y0, 15, 49.6, y1, 22.3, CHS, .4, { ink: .9 });
+    gB(48.8, y0 + .5, 5.5, 49.3, y1 - .5, 15, RUB, .4, { ink: .9 });
+  }
+  /* ejector (推板): plate with ribs, guide shoes on the floor, telescopic cylinder from the front wall */
+  use('body', 10);
+  gB(ej, 3.2, BZ0 + 1.1, ej + 1.2, 46.8, BZ1 - 1.4, GRND, .8, { ink: 2, deco: () => onF([-1,0,0], () => { let d = '';
+    for (const yy of [12, 25, 38]) d += dline([[ej - .05, yy, BZ0 + 2], [ej - .05, yy, BZ1 - 2.4]], .8, GRN.d); return d; }) });
+  for (const yy of [10, 40]) gB(ej + 1.2, yy - 1, BZ0 + 2, ej + 3.4, yy + 1, BZ1 - 2.5, GRN, .5, { ink: .9 });
+  for (const [y0, y1] of [[3.2, 6.4], [43.6, 46.8]]) gB(ej - 1, y0, BZ0 + 1, ej + 6, y1, BZ0 + 2.6, ALU, .4, { ink: .8 });
+  { const a = [BX1 - 1.6, YC, 31], b = [ej + 1.4, YC, 47], L = Math.hypot(...sub(b, a)), d = sub(b, a).map(v => v/L), seg = Math.max(L/4 + .8, 10);
+    const rs = [2.4, 1.95, 1.5, 1.05], col = [BLU, BLU, ALU, ALU];
+    for (let i = 0; i < 4; i++){ const p0 = vadd(a, vsc(d, Math.min(L - 2, i*(L - seg)/3))), p1 = vadd(p0, vsc(d, Math.min(seg, L - Math.min(L - 2, i*(L - seg)/3))));
+      gR(p0, p1, rs[i], i < 1 ? BLU : ALU, .6, { sides: 14 }); }
+    gB(BX1 - 2.6, YC - 3, 28.5, BX1 - 1, YC + 3, 33.5, GRND, .5, { ink: .9 }); }
+  /* refuse packed in the body, between the rear opening and the ejector */
+  if (st.load > .01 || ej < EJ0 - .5){
+    use('body', 8);
+    const x0 = 42.8, x1 = ej - .1, gm = GARM(st.dense);
+    if (x1 > x0 + .5) gB(x0, 3.4, BZ0 + 1.05, x1, 46.6, BZ1 - 1.6, gm, .5, { ink: 1, rank: 0, deco: () => {
+      let s = onF([-1,0,0], () => lumps((u, v) => [x0 - .05, u, v], 3.6, 46.4, BZ0 + 1.4, BZ1 - 2, 38, 7));
+      s += onF([0,0,1], () => lumps((u, v) => [u, v, BZ1 - 1.55], x0 + .5, x1 - .5, 3.8, 46.2, Math.round((x1 - x0)*.9), 31));
+      for (const sg of [-1, 1]) s += onF([0, sg, 0], () => lumps((u, v) => [u, sg > 0 ? 46.65 : 3.35, v], x0 + .5, x1 - .5, BZ0 + 1.4, BZ1 - 2, Math.round((x1 - x0)*1.1), 57 + sg));
+      return s; } });
+  }
+  /* rubber seal (密封条) round the rear opening, between the box and the tailgate */
+  use('body', 13);
+  gB(40, 1.6, BZ1 - .6, 40.6, 48.4, BZ1 + .4, RUB, .4, { ink: .8 });
+  gB(40, 1.6, BZ0 - .4, 40.6, 48.4, BZ0 + .6, RUB, .4, { ink: .8 });
+  for (const [y0, y1] of [[1.6, 2.6], [47.4, 48.4]]) gB(40, y0, BZ0 + .6, 40.6, y1, BZ1 - .6, RUB, .4, { ink: .8 });
+  buildGate(st);
+}
+/* ---------- tailgate (后门) with the packer inside (压缩装置: slide plate + sweep blade, their cylinders) ---------- */
+const slideU = (() => { const d = [GU1[0] - GU0[0], GU1[1] - GU0[1]], l = Math.hypot(...d); return [d[0]/l, d[1]/l]; })();
+function packerGeo(st){
+  const s = 1 - st.slide, Q = [lerp(GU0[0], GU1[0], s), lerp(GU0[1], GU1[1], s)];
+  const th = (320 - 160*st.blade)*Math.PI/180, dB = [Math.cos(th), Math.sin(th)];
+  return { Q, dB, th };
+}
+function buildGate(st){
+  const { Q, dB, th } = packerGeo(st), u = slideU, nP = [-u[1], u[0]];
+  const op = { y0: 5, y1: 45, z0: 27.6, z1: 40.6 };
+  // the hopper's view through the loading opening: dark, with the refuse lying in it
+  use('gate', 12, { shell: true });
+  gPr(GATE_PROF, 'y', 1, 49, GRN, { ink: 2.6, deco: () => {
+    let s = onF([-1,0,0], () => {
+      let d = dpoly([[8.95, op.y0, op.z0], [8.95, op.y1, op.z0], [8.95, op.y1, op.z1], [8.95, op.y0, op.z1]], '#1d211c', 1.2);
+      d += dpoly([[8.93, op.y0, op.z1 - 2.2], [8.93, op.y1, op.z1 - 2.2], [8.93, op.y1, op.z1], [8.93, op.y0, op.z1]], '#2c3328', 0);
+      if (st.hop > .05) d += lumps((a, b) => [8.92, a, b], op.y0 + 1, op.y1 - 1, op.z0 + .3, op.z0 + 1 + 4*st.hop, Math.round(30*st.hop), 91);
+      for (const [ya, yb] of [[1.6, 4.4], [45.6, 48.4]]){
+        d += dpoly([[8.95, ya, 36], [8.95, yb, 36], [8.95, yb, 40], [8.95, ya, 40]], '#e0453a', .5);
+        d += dpoly([[8.95, ya, 33], [8.95, yb, 33], [8.95, yb, 35.6], [8.95, ya, 35.6]], AMB, .5);
+        d += dpoly([[8.95, ya, 30.6], [8.95, yb, 30.6], [8.95, yb, 32.6], [8.95, ya, 32.6]], '#f3f1e8', .5);
+      }
+      return d; });
+    // red-and-white rear marking on the sloping upper face
+    const nU = norm([-13, 0, 4]);
+    s += onF(nU, () => { let d = ''; const pt = (t, y) => [9 + 4*t - nU[0]*-.05, y, 42 + 13*t + .02];
+      for (let i = 0; i < 10; i++){ const ya = 2 + i*4.6, yb = ya + 4.6; d += dpoly([pt(.08, ya), pt(.08, yb), pt(.22, yb), pt(.22, ya)], i % 2 ? '#f4f1ea' : RFL, 0); }
+      return d; });
+    // side faces: panel seams and a reflective stripe
+    for (const sg of [-1, 1]){ const yy = sg > 0 ? 49.05 : .95;
+      s += onF([0, sg, 0], () => { let d = dline([[36, yy, 17], [36, yy, 62], [24, yy, 62.5], [16, yy, 54], [12.5, yy, 42], [12.5, yy, 24], [17, yy, 17.4], [36, yy, 17]], .9, GRN.d);
+        for (let x = 13; x < 38; x += 5) d += dpoly([[x, yy, 28], [x + 2.5, yy, 28], [x + 2.5, yy, 29.3], [x, yy, 29.3]], Math.round(x/5) % 2 ? RFL : '#f4f1ea', 0);
+        return d; }); }
+    return s; } });
+  // hinge lugs on the gate and the hinge pins
+  for (const yy of [4.5, 45.5]){ gB(38.6, yy - 2.2, 63.5, 41.2, yy - 1, 66, GRND, .4, { ink: .8, shell: false }); gR([HINGE[0], yy - 2.6, HINGE[1] + .4], [HINGE[0], yy + 2.6, HINGE[1] + .4], .6, ALU, .4, { shell: false }); }
+  // tailgate lift cylinders: from brackets on the box sides to lugs on the gate sides
+  for (const yy of [.2, 49.8]){
+    gB(44, yy - .6, 30, 47.5, yy + .6, 33, GRND, .4, { ink: .8, shell: false });
+    gCyl(wAt('body', [45.6, yy, 31.5]), wAt('gate', [33, yy, 55]), 1.15, 13, BLU, { world: true, shell: false });
+    gB(32, yy - .6, 53.8, 34.6, yy + .6, 56.4, GRND, .4, { ink: .8, shell: false });
+  }
+  /* packer inside */
+  use('gate', 9);
+  const G0 = [GU0[0] - 2*u[0], GU0[1] - 2*u[1]], G1 = [GU1[0] + 19*u[0], GU1[1] + 19*u[1]];
+  for (const [y0, y1] of [[1.6, 3.6], [46.4, 48.4]])                                   // guides on the inner side walls
+    gPr([[G0[0], G0[1]], [G1[0], G1[1]], [G1[0] + 1.6*nP[0], G1[1] + 1.6*nP[1]], [G0[0] + 1.6*nP[0], G0[1] + 1.6*nP[1]]], 'y', y0, y1, CHS, { w: .5, ink: 1 });
+  const sl = [[Q[0], Q[1]], [Q[0] + 18*u[0], Q[1] + 18*u[1]], [Q[0] + 18*u[0] + nP[0], Q[1] + 18*u[1] + nP[1]], [Q[0] + nP[0], Q[1] + nP[1]]];
+  gPr(sl, 'y', 3.6, 46.4, GRND, { w: .7, ink: 1.8 });                                   // slide plate (滑板)
+  for (const yy of [12, 38]) gPr([[Q[0] + nP[0], Q[1] + nP[1]], [Q[0] + 18*u[0] + nP[0], Q[1] + 18*u[1] + nP[1]], [Q[0] + 18*u[0] + 2.4*nP[0], Q[1] + 18*u[1] + 2.4*nP[1]], [Q[0] + 2.4*nP[0], Q[1] + 2.4*nP[1]]], 'y', yy - .7, yy + .7, GRN, { w: .5, ink: .9 });
+  const BL = 12.5, nb = [-dB[1], dB[0]];
+  const bl = [[Q[0], Q[1]], [Q[0] + BL*dB[0], Q[1] + BL*dB[1]], [Q[0] + BL*dB[0] + nb[0]*1.1, Q[1] + BL*dB[1] + nb[1]*1.1], [Q[0] + nb[0]*1.1, Q[1] + nb[1]*1.1]];
+  gPr(bl, 'y', 4.2, 45.8, GRN, { w: .7, ink: 1.8 });                                    // sweep blade (刮板)
+  gR([Q[0], 3.6, Q[1]], [Q[0], 46.4, Q[1]], .9, ALU, .5);                                // blade pivot
+  // slide cylinders (top of the gate -> slide plate), sweep cylinders (slide plate -> blade crank)
+  for (const yy of [6.5, 43.5]) gCyl([36.6, yy, 63.2], [Q[0] + 4*u[0], yy, Q[1] + 4*u[1]], 1.2, 14, BLU);
+  const ca = th + 1.75, crank = [Q[0] + 3.6*Math.cos(ca), Q[1] + 3.6*Math.sin(ca)];
+  for (const yy of [16, 34]){ gCyl([Q[0] + 16*u[0] + 2*nP[0], yy, Q[1] + 16*u[1] + 2*nP[1]], [crank[0], yy, crank[1]], 1.05, 7, BLU);
+    gPr([[Q[0], Q[1]], [crank[0], crank[1]], [crank[0] + .6, crank[1] + .6]], 'y', yy - .6, yy + .6, CHS, { w: .4, ink: .7 }); }
+  /* refuse in the hopper and on its way into the box */
+  if (st.hop > .02){
+    use('gate', 8);
+    const t = st.pk, tip = [Q[0] + BL*.6*dB[0], Q[1] + BL*.6*dB[1]];
+    const c = t < .5 ? [lerp(17, tip[0] + 2, t*2), YC, lerp(14.2, tip[1] - 1, t*2)] : [lerp(tip[0] + 2, 41, (t - .5)*2), YC, lerp(tip[1] - 1, 34, (t - .5)*2)];
+    heap(c, Math.round(16*st.hop), 5.5, 17, 1.2);
+  }
+}
+
+/* ================= 3 上料机构: mount plates + pivot shaft, tipping arms, carriage with comb and clamp, cylinders, bin ================= */
+const GBIN = { l:'#53c25e', m:'#39a246', d:'#1d6a29' };
+// build with an extra local transform in front of the current frame (a lid on its hinge)
+function withXf(xf, nf, fn){ const T0 = CX.T, N0 = CX.N; CX.T = p => T0(xf(p)); CX.N = n => N0(nf(n)); fn(); CX.T = T0; CX.N = N0; }
+function useWorld(n){ use('ch', n); CX.T = p => p; CX.N = q => q; CX.off = [0, 0, 0]; }
+function buildLifter(st){
+  /* 连接架: two plates bolted under the sill, the pivot shaft through them */
+  use('lift', 17);
+  const plate = [[4, 30], [7.5, 30], [10, 20], [6, 16]];
+  for (const [y0, y1] of [[11.4, 12.6], [37.4, 38.6]]) gPr(plate, 'y', y0, y1, ORG, { w: .6, ink: 1.4 });
+  gR([7, 12.6, 18.5], [7, 37.4, 18.5], .9, ORG, .6);
+  gR([PIV[0], 9.6, PIV[1]], [PIV[0], 40.4, PIV[1]], .85, ALU, .6);
+  /* 翻斗装置: two arms on the shaft, foot beam, cranks for the tip cylinders */
+  use('arm', 15);
+  for (const [y0, y1] of [[14, 15.4], [34.6, 36]]) gB(4, y0, 6, 5.6, y1, 29.4, ORG, .7, { ink: 1.6 });
+  gB(4, 15.4, 6, 5.6, 34.6, 7.6, ORG, .6, { ink: 1.2 });
+  for (const [y0, y1] of [[10, 11.2], [38.8, 40]]) gPr([[6.3, 28.6], [4.8, 29.3], [1.9, 24.6], [3.3, 23.6]], 'y', y0, y1, ORG, { w: .5, ink: 1 });
+  /* 挂桶提升装置: carriage on shoes round the arms, comb teeth, clamp bar on two posts */
+  use('carr', 14);
+  gB(2.6, 13.4, 14, 4, 36.6, 19.6, ORG, .7, { ink: 1.6, deco: () => onF([-1,0,0], () => dline([[2.55, 14, 16.8], [2.55, 36, 16.8]], .6, ORG.d)) });
+  for (const [y0, y1] of [[12.6, 14], [36, 37.4]]) gB(3.2, y0, 14.4, 6, y1, 19.2, ORG, .5, { ink: 1 });
+  for (const y of [19.5, 23, 27, 30.5]) gB(2.6, y - .6, 19.6, 3.6, y + .6, 20.6, ORG, .4, { ink: .8 });
+  const cz = 21.8 + 2.6*(1 - st.clamp);
+  for (const y of [18.6, 31.4]) gR([3.1, y, 19.6], [3.1, y, cz + .4], .3, ALU, .4);
+  gB(1.7, 18.2, cz, 3.9, 31.8, cz + .8, ORG, .5, { ink: 1 });
+  /* 液压油缸: lift cylinders (arm foot -> carriage), tip cylinders (mount plate -> crank) */
+  use('arm', 16);
+  for (const y of [17, 33]) gCyl(wAt('arm', [4.8, y, 7.6]), wAt('carr', [4.8, y, 14]), .85, 6.4, BLU, { world: true });
+  for (const y of [10.6, 39.4]) gCyl(wAt('lift', [7.2, y, 16.6]), wAt('arm', [2.6, y, 24.1]), 1.05, 9, BLU, { world: true });
+  /* the green 240 L bin: tapered body, rim, lip, lid on its back hinge, two wheels on an axle, handle */
+  use('bin', 14);
+  const bot = [[-9.6, 20, 1.2], [1.8, 20, 1.2], [1.8, 30, 1.2], [-9.6, 30, 1.2]], top = [[-10.6, 19.4, 19.6], [2.4, 19.4, 19.6], [2.4, 30.6, 19.6], [-10.6, 30.6, 19.6]];
+  { const A = bot.map(wpt), Bt = top.map(wpt);
+    push(solid(A, Bt, GBIN, .8) + onF([1,0,0], () => dline([[2.15, 21, 6], [2.15, 29, 6]], .6, GBIN.d)) + hullInk([...A, ...Bt], 2), [...A, ...Bt]); }
+  gB(-11, 19, 19.6, 2.9, 31, 20.6, GBIN, .6, { ink: 1.3, deco: () => onF([0,0,1], () => st.lidA > .05
+    ? dpoly([[-10.2, 19.8, 20.62], [2.1, 19.8, 20.62], [2.1, 30.2, 20.62], [-10.2, 30.2, 20.62]], '#1f2a1c', .5) + (st.binFull > .1 ? lumps((u, v) => [u, v, 20.65], -9.6, 1.6, 20.4, 29.6, Math.round(26*st.binFull), 211) : '')
+    : '') });
+  gB(2.4, 20.5, 20.6, 3.8, 29.5, 21.6, GBIN, .4, { ink: .9 });
+  const la = st.lidA*115*Math.PI/180;
+  withXf(p => rotXZ(p, [-11, 20.6], la), n => rotN(n, la), () => gB(-11.2, 19, 20.6, 3, 31, 21.4, GBIN, .6, { ink: 1.3 }));
+  for (const [y0, y1] of [[18.2, 19.6], [30.4, 31.8]]) gR([-9.8, y0, 2.6], [-9.8, y1, 2.6], 2.6, TYRE, .6, { sides: 16 });
+  gR([-9.8, 19.6, 2.6], [-9.8, 30.4, 2.6], .35, ALU, .4);
+  gR([-11.8, 21, 19], [-11.8, 29, 19], .45, GBIN, .4);
+  /* refuse falling from the bin's mouth into the hopper while it is upside down */
+  if (st.pour > 0 && st.pour < 1){
+    const M = FT.bin([-2, YC, 20]), H = FT.gate([15, YC, 22]);
+    useWorld(8);
+    for (let i = 0; i < 9; i++){ const t = (st.clock*1.8 + i/9) % 1, k = Math.min(1, st.pour*3)*(1 - Math.max(0, st.pour - .8)*5);
+      if (k <= 0) continue;
+      const p = [lerp(M[0], H[0], t), M[1] + (rnd(i + 5) - .5)*8, lerp(M[2], H[2], t) - 6*t*(1 - t)*0 - 2*t*t], h = .8 + .8*rnd(i);
+      gB(p[0] - h, p[1] - h, p[2] - h, p[0] + h, p[1] + h, p[2] + h, matOf(GAR[i % GAR.length]), .3, { ink: .5 }); }
+  }
+}
+
+/* ================= 4 液压系统: pump on the PTO, tank on the left rail, valve block on the tailgate, hoses ================= */
+function buildHydraulic(st){
+  const run = st.pump, A = st.act;
+  /* gear pump flanged to the PTO's back face */
+  use('ch', 18);
+  gR([124, 29.8, 17.8], [118.6, 29.8, 17.8], 1.8, BLU, .7, { sides: 16 });
+  gB(119.4, 29, 19.4, 121, 30.6, 20.4, BLU, .4, { ink: .7 });
+  gB(121.8, 29, 19.4, 123.4, 30.6, 20.4, BLU, .4, { ink: .7 });
+  /* oil tank on two brackets, sight glass, breather/filler, return filter */
+  use('ch', 19);
+  gB(104, 35, 9.5, 120, 45, 19.5, BLU, .8, { ink: 2, deco: () => onF([0,1,0], () =>
+    dpoly([[110, 45.05, 11.5], [111.6, 45.05, 11.5], [111.6, 45.05, 17.5], [110, 45.05, 17.5]], '#d8eef5', .6)
+    + dpoly([[110.1, 45.08, 11.6], [111.5, 45.08, 11.6], [111.5, 45.08, 15.2], [110.1, 45.08, 15.2]], '#e8b23a', 0)
+    + dline([[105, 45.05, 18.6], [119, 45.05, 18.6]], .5, BLU.d)) });
+  for (const xx of [106, 117.4]) gB(xx, RAIL_Y[1], 16.6, xx + 1.6, 35, 19.5, CHS, .4, { ink: .8 });
+  gR([108, 40, 19.5], [108, 40, 21], 1.1, ALU, .5);
+  gR([116, 40, 19.5], [116, 40, 21.6], 1.6, ALU, .6);
+  /* multi-way valve block on the tailgate's left side: five spool sections, five levers */
+  use('gate', 20);
+  gB(23, 49, 26.5, 33, 51.6, 31.5, BLU, .7, { ink: 1.6, deco: () => onF([0,1,0], () => { let d = '';
+    for (let i = 1; i < 5; i++) d += dline([[23 + 2*i, 51.65, 26.8], [23 + 2*i, 51.65, 31.2]], .6, BLU.d); return d; }) });
+  for (let i = 0; i < 5; i++){ const xx = 24 + 2*i, on = (A === 'lift' && i === 0) || (A === 'tip' && i === 1) || ((A === 'blade' || A === 'slide') && i === 2) || (A === 'eject' && i === 3) || (A === 'gate' && i === 4);
+    gR([xx, 50.3, 31.5], [xx + (on ? 1.2 : 0), 52.4, 35], .22, ALU, .3);
+    gR([xx + (on ? 1.2 : 0), 52.4, 35], [xx + (on ? 1.3 : .1), 52.6, 35.6], .55, RED, .3); }
+  /* hoses (frame-tagged points; a hose crossing a joint just flexes) */
+  use('ch', 21);
+  const c = p => ({ fr: 'ch', p }), b = p => ({ fr: 'body', p }), g = p => ({ fr: 'gate', p }), l = p => ({ fr: 'lift', p }), a = p => ({ fr: 'arm', p });
+  const q = st.pump ? 1 : 0;
+  gHose([c([120, 31, 11]), c([112, 34.2, 11]), c([112, 36, 9.8])], q, -1, .7);                                       // suction: tank -> pump
+  gHose([c([120.2, 29.8, 16]), c([120, 31, 11])], q, -1, .7);
+  gHose([c([122.6, 29.8, 20.4]), c([122.6, 29.8, 15.6]), c([116, 29.8, 15.6]), c([46, 29.8, 15.6]), b([41.4, 34, 22.2]), b([40.4, 49.5, 23.6]), g([36.5, 49.7, 25]), g([33.2, 50.3, 29])], q, 1);   // pressure: pump -> valve
+  gHose([g([33.2, 50.8, 27.3]), g([36.5, 50.2, 24.2]), b([40.2, 50.2, 22.8]), b([42, 46, 21.3]), c([46, 35.2, 18.6]), c([102, 35.2, 18.6]), c([116, 38.6, 21.6]), c([116, 40, 21.6])], q, 1);   // return: valve -> tank
+  const on = k => (st.pump && A === k) ? 1 : 0;
+  // tailgate lift cylinders (left direct, right across under the floor)
+  gHose([g([33.4, 51, 30.4]), g([38.6, 50.9, 31]), b([44.4, 50.6, 31.5])], on('gate'));
+  gHose([g([33.4, 51.2, 29.6]), g([38.6, 51.2, 26.5]), b([43.6, 49.6, 22.6]), b([43.6, .6, 22.6]), b([44.6, .2, 30.6])], on('gate'));
+  // packer: slide pair and sweep pair, up the gate side and in over the top
+  const { Q } = packerGeo(st), u = slideU, sw = [Q[0] + 16*u[0] - 2*u[1], 34, Q[1] + 16*u[1] + 2*u[0]];
+  gHose([g([28, 51.6, 30]), g([27, 49.6, 50]), g([33, 49.4, 60.5]), g([36.4, 44.5, 63])], on('slide'));
+  gHose([g([29, 51.6, 30]), g([28.4, 49.5, 50]), g([33.6, 49.2, 59.4]), g([35, 41, 60]), g(sw)], on('blade'));
+  // ejector: forward along the box's left bottom chord, round the front wall to the cylinder trunnion
+  gHose([g([31, 51.6, 27.4]), g([36, 51.4, 26]), b([42, 49.2, 24.2]), b([130, 49.2, 24.2]), b([135, 46, 25.4]), b([135, 28.5, 30]), b([134.2, 27, 31])], on('eject'));
+  // lifter: down the gate corner to the tip cylinders, along the arm to the lift cylinders
+  gHose([g([25, 51.6, 27]), g([14, 49.6, 22]), g([10.6, 44, 18.8]), l([7.6, 39.6, 17.4])], on('tip'));
+  gHose([g([27, 51.6, 26.8]), g([14.6, 49.4, 21]), g([10.8, 42.5, 18.2]), l([7.4, 37, 19.6]), a([5.2, 34, 26]), a([4.8, 33.2, 8.4])], on('lift'));
+}
+
+/* ================= 5 其他部件: control box, operation panel, sill frame, beacons, emergency stops, side guards ================= */
+function buildOther(st){
+  const work = st.pump || st.busy, blink = work && Math.floor(st.clock*3) % 2 === 0;
+  /* 电控系统: control box on the box's left side near the front, its conduit down to the chassis harness */
+  use('body', 22, { xo: [0, 12, 4] });
+  gB(124, 48.8, 27, 132, 51, 36, matOf('#d6d9d6'), .7, { ink: 1.6, deco: () => onF([0,1,0], () =>
+    dline([[124.6, 51.05, 27.6], [131.4, 51.05, 27.6], [131.4, 51.05, 35.4], [124.6, 51.05, 35.4], [124.6, 51.05, 27.6]], .6, '#8a9190')
+    + dpoly([[130, 51.08, 30.6], [130.8, 51.08, 30.6], [130.8, 51.08, 32.4], [130, 51.08, 32.4]], RED.m, .4)
+    + dpoly([[125.6, 51.08, 33], [128, 51.08, 33], [128, 51.08, 34.4], [125.6, 51.08, 34.4]], '#1d2a26', .4)) });
+  gR([128, 50, 27], [128, 49.6, 22.4], .35, RUB, .3);
+  /* 操作面板 with an emergency stop, on the tailgate's left rear; the second stop on the right */
+  use('gate', 23, { xo: [-10, 10, 0] });
+  gB(13.5, 49, 30, 20.5, 50.6, 38.5, matOf('#d6d9d6'), .7, { ink: 1.5, deco: () => onF([0,1,0], () => {
+    let d = dpoly([[14.2, 50.65, 35.6], [19.8, 50.65, 35.6], [19.8, 50.65, 37.8], [14.2, 50.65, 37.8]], '#1d2a26', .4);
+    const cols = ['#43c25c', '#f4c430', '#43c25c', '#f4c430', '#e8e6df', '#e8e6df'];
+    for (let i = 0; i < 6; i++) d += dpoly(on(([u, v]) => [u, 50.66, v], ellUV(15 + (i % 3)*1.6, 33.6 - Math.floor(i/3)*1.9, .55, .55, 10)), cols[i], .35);
+    return d; }) });
+  use('gate', 25, { xo: [-10, 10, 0] });
+  gR([18.9, 50.6, 31.4], [18.9, 51.5, 31.4], .95, RED, .5, { sides: 12 });
+  use('gate', 25, { xo: [-10, -10, 0] });
+  gB(14, -.6, 33, 18, 1, 37, matOf('#f2c230'), .5, { ink: 1 });
+  gR([16, -.6, 35], [16, -1.5, 35], .95, RED, .5, { sides: 12 });
+  /* 进料口: the loading-sill frame round the opening (posts, lintel, stainless wear sill) */
+  use('gate', 24, { xo: [-14, 0, 0] });
+  gB(7.6, 3.6, 25.8, 9, 46.4, 27.6, ALU, .5, { ink: 1.2, deco: () => onF([0,0,1], () => { let d = '';
+    for (let y = 5; y < 46; y += 3) d += dline([[7.8, y, 27.62], [8.8, y + 1.5, 27.62]], .4, '#e2483d'); return d; }) });
+  for (const [y0, y1] of [[3.6, 5], [45, 46.4]]) gB(7.6, y0, 27.6, 9, y1, 40.6, CHS, .5, { ink: 1 });
+  gB(7.6, 3.6, 40.6, 9, 46.4, 42, CHS, .5, { ink: 1 });
+  /* 安全装置: beacons on the tailgate top and the cab roof (flashing while working), side guard rails */
+  for (const yy of [5, 45]){
+    use('gate', 25, { xo: [0, 0, 10] });
+    gB(25, yy - 1.6, 64.9, 28.2, yy + 1.6, 65.6, CHS, .4, { ink: .8 });
+    gR([26.6, yy, 65.6], [26.6, yy, 68], 1.3, matOf(blink ? '#ffd257' : AMB), .6, { r1: .9 });
+  }
+  use('cab', 25, { xo: [0, 0, 8] });
+  gB(146, 19, 60, 152, 31, 60.8, CHS, .5, { ink: .9 });
+  for (const yy of [21.5, 28.5]) gR([149, yy, 60.8], [149, yy, 62.6], 1.2, matOf(blink ? AMB : '#ffd257'), .5, { r1: .9 });
+  for (const sg of [-1, 1]){ const yo = sg > 0 ? 48.9 : .4, y1 = sg > 0 ? 49.7 : 1.2, yr = sg > 0 ? RAIL_Y[1] : RAIL_Y[0];
+    use('ch', 25, { xo: [0, 12*sg, 0], pull: [0, 8*sg, 0] });
+    for (const zz of [12.4, 18.6]) gB(100.5, yo, zz, 138.5, y1, zz + 1.1, ALU, .5, { ink: 1.1, deco: () => onF([0, sg, 0], () => { let d = '';
+      for (let x = 102; x < 137; x += 4) d += dpoly([[x, sg > 0 ? 49.75 : .35, zz + .2], [x + 2, sg > 0 ? 49.75 : .35, zz + .2], [x + 2, sg > 0 ? 49.75 : .35, zz + .9], [x, sg > 0 ? 49.75 : .35, zz + .9]], RFL, 0); return d; }) });
+    for (const xx of [102, 122.5, 137]){
+      gB(xx - .5, Math.min(yo, y1), 12.4, xx + .5, Math.max(yo, y1), 21.2, ALU, .4, { ink: .8 });
+      gB(xx - .5, Math.min(y1, yr), 20.2, xx + .5, Math.max(y1, yr), 21.2, CHS, .4, { ink: .8 }); }
+  }
+}
+
+/* ================= painter's order =================
+   Two parts that overlap on screen are ordered by, in turn: boxes separated along an axis; one part lying wholly
+   outside a face plane of the other (convex parts); a part inside a shell before the shell; then depth. */
+function polysOverlap(A, B){
+  for (const poly of [A, B]){
+    for (let i = 0; i < poly.length; i++){
+      const p = poly[i], q = poly[(i+1) % poly.length], nx = q[1] - p[1], ny = p[0] - q[0], ln = Math.hypot(nx, ny) || 1;
+      let a0 = 1e9, a1 = -1e9, b0 = 1e9, b1 = -1e9;
+      for (const v of A){ const d = (v[0]*nx + v[1]*ny)/ln; if (d < a0) a0 = d; if (d > a1) a1 = d; }
+      for (const v of B){ const d = (v[0]*nx + v[1]*ny)/ln; if (d < b0) b0 = d; if (d > b1) b1 = d; }
+      if (a1 <= b0 + .05 || b1 <= a0 + .05) return false;
+    }
+  }
+  return true;
+}
+// q wholly outside one of p's face planes: q goes after p if the viewer is on that outer side
+function planeOrder(p, q){
+  if (!p.planes) return 0;
+  let best = null, bm = -1e9;
+  for (const [n, d] of p.planes){ let mn = 1e9; for (const v of q.pts){ const t = dot(n, v) - d; if (t < mn) mn = t; } if (mn > bm){ bm = mn; best = n; } }
+  if (bm < -.08) return 0;
+  return dot(best, CAM_V) > 0 ? -1 : 1;
+}
+function orderParts(ps){
+  const n = ps.length;
+  for (const p of ps){
+    p.hl = hull(p.pts.map(q => P(q[0], q[1], q[2])));
+    let a = 1e9, b = 1e9, c = -1e9, d = -1e9;
+    for (const q of p.hl){ if (q[0] < a) a = q[0]; if (q[0] > c) c = q[0]; if (q[1] < b) b = q[1]; if (q[1] > d) d = q[1]; }
+    p.sb = [a, b, c, d]; p.dp = depthOf(boxMid(p.box));
+  }
+  const adj = Array.from({ length: n }, () => []), ind = new Array(n).fill(0);
+  const idx = [...ps.keys()].sort((i, j) => ps[i].sb[0] - ps[j].sb[0]);
+  for (let ii = 0; ii < n; ii++){ const i = idx[ii], p = ps[i];
+    for (let jj = ii + 1; jj < n; jj++){ const j = idx[jj], q = ps[j];
+      if (q.sb[0] >= p.sb[2]) break;
+      if (p.sb[3] <= q.sb[1] || q.sb[3] <= p.sb[1]) continue;
+      if (!polysOverlap(p.hl, q.hl)) continue;
+      let r = sepOrder(p, q);
+      if (!r) r = planeOrder(p, q);
+      if (!r) r = -planeOrder(q, p);
+      if (!r && p.rank !== q.rank) r = p.rank < q.rank ? -1 : 1;
+      if (!r) r = p.dp < q.dp ? -1 : 1;
+      if (r < 0){ adj[i].push(j); ind[j]++; } else { adj[j].push(i); ind[i]++; } } }
+  const ready = [], done = new Array(n).fill(false), out = [];
+  for (let i = 0; i < n; i++) if (!ind[i]) ready.push(i);
+  while (out.length < n){
+    if (!ready.length){ let best = -1; for (let i = 0; i < n; i++) if (!done[i] && (best < 0 || ind[i] < ind[best] || (ind[i] === ind[best] && ps[i].dp < ps[best].dp))) best = i; ready.push(best); }
+    let bi = 0; for (let k = 1; k < ready.length; k++) if (ps[ready[k]].dp < ps[ready[bi]].dp) bi = k;
+    const u = ready.splice(bi, 1)[0]; if (done[u]) continue; done[u] = true; out.push(u);
+    for (const v of adj[u]) if (!done[v] && --ind[v] === 0) ready.push(v);
+  }
+  return out.map(i => ps[i]);
+}
+
+/* ================= labels: anchors per part number (local point in a frame, moved like the part) ================= */
+const LBL = {
+  1: ['cab', [158, 48, 52]], 2: ['ch', [148, 31, 28]], 3: ['ch', [130, 30, 24]], 4: ['ch', [112, 25, 17.6]], 5: ['ch', [AX_R[1], 29, 13]],
+  6: ['ch', [60, 33.6, 19]], 7: ['ch', [AX_F, 48.2, 15], { pull: [0, 12, 0] }], 8: ['body', [100, 48, 58]], 9: ['gate', 'slide'], 10: ['body', 'ej'],
+  11: ['body', [72, 48, 40], { pull: [0, 14, 0] }], 12: ['gate', [20, 49, 58]], 13: ['body', [40.3, 48.4, 46]], 14: ['carr', [2.6, 36.6, 17]],
+  15: ['arm', [4.8, 36, 14]], 16: ['lift', [6, 39.4, 19]], 17: ['lift', [7, 38.6, 26]], 18: ['ch', [121, 29.8, 19.6]], 19: ['ch', [112, 45, 17]],
+  20: ['gate', [28, 51.6, 31.5]], 21: ['ch', [80, 29.8, 15.6]], 22: ['body', [128, 51, 34], { xo: [0, 12, 4] }], 23: ['gate', [17, 50.6, 37], { xo: [-10, 10, 0] }],
+  24: ['gate', [8.3, 25, 41.5], { xo: [-14, 0, 0] }], 25: ['gate', [26.6, 45, 68], { xo: [0, 0, 10] }] };
+function lblPoint(n){
+  const [fr, p, o] = LBL[n];
+  use(fr, n, o || {});
+  let lp = p;
+  if (p === 'slide'){ const { Q } = packerGeo(GST); lp = [Q[0] + 9*slideU[0], YC, Q[1] + 9*slideU[1]]; }
+  if (p === 'ej') lp = [GST.ej, 46.8, 54];
+  return wpt(lp);
+}
+// which part numbers are working right now (their labels light up)
+function activeParts(st){
+  const a = new Set(), A = st.act;
+  if (st.pump){ a.add(18); a.add(20); a.add(21); }
+  if (A === 'lift'){ a.add(14); a.add(16); }
+  if (A === 'tip'){ a.add(15); a.add(16); }
+  if (A === 'blade' || A === 'slide') a.add(9);
+  if (A === 'eject') a.add(10);
+  if (A === 'gate') a.add(12);
+  if (st.pour > 0 && st.pour < 1) a.add(24);
+  if (st.hook > 0 && st.hook < 1 || st.clamp > 0 && st.clamp < 1) a.add(14);
+  return a;
+}
+const lblW = (t, fs) => [...t].reduce((a, c) => a + (c.charCodeAt(0) > 255 ? 1.05 : .62), 0)*fs + fs*3;
+function labelLayer(st, items, title, Zp, kk){
+  const svgEl = document.getElementById('fig'), vb = svgEl.viewBox.baseVal, btn = document.getElementById('btns');
+  const u = window.LBL_U ? LBL_U() : 0, fs = u ? 10*u : 8.6*kk, hgt = u ? 17*u : fs*1.85, gap = hgt + (u ? 3*u : 2.6*kk);
+  const pts = items.map(it => Zp(P(...it.w)));
+  let s = '';
+  if (items.length){
+    const xs = PARTS_SB, cx = (xs[0] + xs[2])/2;
+    const L = [], R = [];
+    items.forEach((it, i) => { const c = { ...it, X: pts[i][0], Y: pts[i][1], w: u ? hgt*(it.n > 9 ? 1.3 : 1) : lblW(it.text, fs) }; (c.X < cx ? L : R).push(c); });
+    // keep the two columns about even
+    while (L.length > R.length + 3){ L.sort((a, b) => b.X - a.X); R.push(L.shift()); }
+    while (R.length > L.length + 3){ R.sort((a, b) => a.X - b.X); L.push(R.shift()); }
+    const top = { [-1]: vb.y + fs*1.2, [1]: vb.y + fs*1.2 };
+    if (btn && svgEl.getScreenCTM()){ const r = btn.getBoundingClientRect(), q = new DOMPoint(r.right, r.bottom + 14).matrixTransform(svgEl.getScreenCTM().inverse()); if (q.y > top[-1]) top[-1] = q.y + hgt/2; }
+    const sp2 = document.getElementById('stats'), vs = document.querySelector('.vset');
+    if (sp2 && svgEl.getScreenCTM()){ const r = (vs || sp2).getBoundingClientRect(), q = new DOMPoint(r.left, r.bottom + 10).matrixTransform(svgEl.getScreenCTM().inverse()); if (q.y > top[1]) top[1] = q.y + hgt/2; }
+    const bot = vb.y + vb.height - hgt;
+    for (const [col, sd] of [[L, -1], [R, 1]]){
+      col.sort((a, b) => a.Y - b.Y);
+      let y = -1e9; for (const c of col){ c.py = Math.max(c.Y, y + gap, top[sd]); y = c.py; }
+      const over = col.length ? col[col.length - 1].py - bot : 0;
+      if (over > 0){ let lim = bot; for (let i = col.length - 1; i >= 0; i--){ col[i].py = Math.min(col[i].py, lim); lim = col[i].py - gap; } }
+      const maxW = Math.max(0, ...col.map(c => c.w));
+      for (const c of col){
+        const edge = sd < 0 ? Math.max(vb.x + 4*kk, xs[0] - 14*kk - maxW) : Math.min(vb.x + vb.width - 4*kk - maxW, xs[2] + 14*kk);
+        const px = sd < 0 ? edge + maxW - c.w/2 : edge + c.w/2, ex = px - sd*c.w/2;
+        const lit = c.on, colr = SYSC[SYS_OF(c.n)];
+        s += `<g class="${c.always ? 'tg2' : 'tag'}${lit ? ' on' : ''}" data-n="${c.n}" data-t="${c.text}"><path d="M${f(c.X)} ${f(c.Y)}L${f(ex - sd*5*kk)} ${f(c.py)}L${f(ex)} ${f(c.py)}" fill="none" stroke="${lit ? colr : INK}" style="stroke-width:${f((lit ? 1.6 : 1)*kk)}px"/>`
+          + `<circle cx="${f(c.X)}" cy="${f(c.Y)}" r="${f(1.6*kk)}" fill="${colr}" stroke="${INK}" style="stroke-width:${f(.6*kk)}px"/>`
+          + `<rect x="${f(px - c.w/2)}" y="${f(c.py - hgt/2)}" width="${f(c.w)}" height="${f(hgt)}" rx="${f(hgt/2)}" fill="${lit ? mix(colr, '#ffffff', .55) : '#fff8e6'}" stroke="${lit ? colr : INK}" style="stroke-width:${f((lit ? 2 : 1.1)*kk)}px"/>`
+          + (u ? `<text x="${f(px)}" y="${f(c.py + fs*.36)}" font-size="${f(fs)}" text-anchor="middle" font-family="${CJKF}" font-weight="800" fill="${INK}">${c.n}</text>`
+            : `<circle cx="${f(px - c.w/2 + hgt/2)}" cy="${f(c.py)}" r="${f(hgt/2 - 1.6*kk)}" fill="${colr}"/>`
+            + `<text x="${f(px - c.w/2 + hgt/2)}" y="${f(c.py + fs*.32)}" font-size="${f(fs*.82)}" text-anchor="middle" font-family="${CJKF}" font-weight="800" fill="#fff">${c.n}</text>`
+            + `<text x="${f(px - c.w/2 + hgt + fs*.35)}" y="${f(c.py + fs*.36)}" font-size="${f(fs)}" font-family="${CJKF}" font-weight="800" fill="${INK}">${c.text}</text>`) + `</g>`;
+      }
+    }
+  }
+  if (title){ const sx = Math.min(vb.x + vb.width - 70*kk, Math.max(vb.x + 70*kk, title.X)), sy = Math.max(vb.y + 30*kk, title.Y), colr = SYSC[title.k], tf = 11.5*kk;
+    const w = lblW(title.text, tf) + tf*1.2, h = tf*2.1;
+    s += `<g data-title="${title.k}" style="cursor:pointer"><rect x="${f(sx - w/2)}" y="${f(sy - h/2)}" width="${f(w)}" height="${f(h)}" rx="${f(h/2)}" fill="${mix(colr, '#ffffff', .82)}" stroke="${colr}" style="stroke-width:${f(2*kk)}px"/>`
+      + `<circle cx="${f(sx - w/2 + h/2)}" cy="${f(sy)}" r="${f(h/2 - 2.4*kk)}" fill="${colr}"/><text x="${f(sx - w/2 + h/2)}" y="${f(sy + tf*.36)}" font-size="${f(tf*.9)}" text-anchor="middle" font-family="${CJKF}" font-weight="800" fill="#fff">${title.k}</text>`
+      + `<text x="${f(sx - w/2 + h + tf*.4)}" y="${f(sy + tf*.37)}" font-size="${f(tf)}" font-family="${CJKF}" font-weight="800" fill="${colr}">${title.text}</text></g>`; }
+  return s;
+}
+
+/* ================= the scene ================= */
+let INK0 = 0, PARTS_SB = [0, 0, 0, 0];
+function scene(st, m){
+  if (!INK0) INK0 = INK_K;
+  GST = st;
+  st.E = st.p.map(v => ease(clamp01(v)));
+  setFrames(st);
+  PARTS = [];
+  INK_K = INK0/(st.zs || 1);
+  buildChassis(st); buildCab(st); buildBody(st); buildLifter(st); buildHydraulic(st); buildOther(st); buildPile(st);
+  // framing: fit what is on show (turning does not change the zoom), smoothly
+  const svgEl = document.getElementById('fig'), vb = svgEl.viewBox.baseVal;
+  const bx = bboxOf(PARTS.flatMap(p => [p.box[0], p.box[1]])), cxw = (bx[0][0] + bx[1][0])/2, cyw = (bx[0][1] + bx[1][1])/2;
+  const Rr = Math.hypot((bx[1][0] - bx[0][0])/2, (bx[1][1] - bx[0][1])/2), Hh = bx[1][2] - Math.min(0, bx[0][2]);
+  const pc = Math.cos(PITCH*Math.PI/180), ps = Math.sin(PITCH*Math.PI/180);
+  const Wp = 2*Rr*CAM_K*.97, Hp = CAM_K*(pc*Hh + 2*Rr*ps*.85);
+  const showL = st.sel > 0 || st.busy || !document.documentElement.classList.contains('nolabels');
+  const zt = Math.max(.5, Math.min(2.2, Math.min((showL ? .64 : .9)*vb.width/Wp, .84*vb.height/Hp)));
+  st.zs = st.zs ? st.zs + (zt - st.zs)*.2 : zt;
+  if (Math.abs(st.zs - zt) > .002) st.zoomMoving = true; else { st.zs = zt; st.zoomMoving = false; }
+  const zs = st.zs; INK_K = INK0/zs;
+  const Fp = P(cxw, cyw, Hh/2), Ap = [vb.x + vb.width*.5, vb.y + vb.height*.53];
+  const tx = Ap[0] - zs*Fp[0], ty = Ap[1] - zs*Fp[1], Zp = p => [tx + zs*p[0], ty + zs*p[1]];
+  // the parts in painter's order; shells fade in see-through
+  const k = ease(st.xr || 0), ord = orderParts(PARTS);
+  let body = '';
+  for (const p of ord){
+    let g = p.hose ? p.svg : `<g data-ps="${p.sys}" data-pn="${p.n}">${p.svg}</g>`;
+    if (k > 0 && p.shell) g = `<g opacity="${f(1 - .8*k)}">${g}</g>`;
+    else if (k > 0 && p.wheel) g = `<g opacity="${f(1 - .45*k)}">${g}</g>`;
+    body += g;
+  }
+  // shadows: what stands on the ground casts full, lifted systems a faint one
+  let shN = '', shF = '';
+  const groups = {};
+  for (const p of PARTS){ const key = p.sys === 1 && p.n === 1 ? 'cab' : p.sys === 4 ? 'h' : p.sys === 5 ? 'o' : p.sys === 3 ? 'l' : p.sys === 2 ? 'b' : 'c'; (groups[key] = groups[key] || []).push(...p.pts); }
+  const lifted = { cab: st.E[1], b: st.E[2], l: Math.max(st.E[2], st.E[3]), h: st.E[4], o: st.E[5], c: 0 };
+  const ground = [];
+  for (const [kk, pts] of Object.entries(groups)){ if (lifted[kk] > .15) shF += castShadow(pts, 0); else ground.push(...pts); }
+  if (ground.length) shN = castShadow(ground, 0);
+  INK_K = INK0;
+  PARTS_SB = (() => { const b = PARTS.map(p => p.sb); return [Math.min(...b.map(q => q[0])), Math.min(...b.map(q => q[1])), Math.max(...b.map(q => q[2])), Math.max(...b.map(q => q[3]))].map((v, i) => i % 2 ? ty + zs*v : tx + zs*v); })();
+  INK_K = INK0/zs;
+  let out = `<g transform="translate(${f(tx)} ${f(ty)}) scale(${zs.toFixed(4)})"><g opacity=".9">${shN}</g><g opacity=".13">${shF}</g>${body}</g>`;
+  // labels: a separated system shows its own; while working the busy parts; the Labels switch shows all 25
+  INK_K = INK0;
+  const act = activeParts(st), items = [];
+  let title = null;
+  if (st.sel > 0){
+    for (let n = 1; n <= 25; n++) if (SYS_OF(n) === st.sel) items.push({ n, text: PNAME[n], w: lblPoint(n), on: st.subSel === n || act.has(n), always: true });
+    const ws = items.map(it => Zp(P(...it.w)));
+    title = { k: st.sel, text: SYSN[st.sel], X: ws.reduce((a, q) => a + q[0], 0)/ws.length, Y: Math.min(...ws.map(q => q[1])) - 34*INK0 };
+  } else if (st.busy || st.auto){
+    for (const n of [14, 15, 16, 24, 9, 10, 12, 18, 20, 21]) items.push({ n, text: PNAME[n], w: lblPoint(n), on: act.has(n), always: true });
+  } else {
+    for (let n = 1; n <= 25; n++) items.push({ n, text: PNAME[n], w: lblPoint(n), on: false });
+  }
+  out += labelLayer(st, items, title, Zp, INK0);
+  return out;
+}
+// refuse pushed out on the ground behind the open tailgate (a mound), and the stream falling into it
+function buildPile(st){
+  if (st.pile <= .01) return;
+  useWorld(8);
+  const n = Math.round(34*Math.min(1, st.pile)), R0 = 14;
+  for (let i = 0; i < n; i++){ const a = rnd(i + 300)*2*Math.PI, rr = R0*Math.sqrt(rnd(i + 340)), h = 1.2 + 1.4*rnd(i + 380);
+    const x = 24 + rr*Math.cos(a)*.8, y = YC + rr*Math.sin(a)*1.3, z = Math.max(0, (1 - rr/R0)*7*Math.min(1, st.pile));
+    gB(x - h*.6, y - h*.7, z, x + h*.6, y + h*.7, z + h, matOf(GAR[i % GAR.length]), .3, { ink: .5 }); }
+  if (st.act === 'eject' && st.gate > .9 && st.load > .02){
+    for (let i = 0; i < 7; i++){ const t = (st.clock*1.6 + i/7) % 1, M = FT.body([41, YC + (rnd(i + 9) - .5)*30, 26]);
+      const p = [lerp(M[0], 30, t), M[1], lerp(M[2], 4, t*t)], h = .9 + .7*rnd(i);
+      gB(p[0] - h, p[1] - h, p[2] - h, p[0] + h, p[1] + h, p[2] + h, matOf(GAR[(i + 3) % GAR.length]), .3, { ink: .5 }); }
+  }
+}
+
+/* ================= behaviour: taking apart, picking parts, the working cycle ================= */
+let ui;
+const ejOf = L => EJ0 + L*(EJ1 - EJ0);
+const ORDER = [1, 2, 3, 4, 5];
+const assembled = st => st.p.every(v => v < .001) && st.tgt.every(v => v === 0);
+function setTargets(st, want, stagger){            // want[k] 0/1; stagger: separate one after another
+  const opening = ORDER.filter(k => want[k] && !st.tgt[k]), closing = ORDER.filter(k => !want[k] && st.tgt[k]);
+  opening.forEach((k, i) => { st.tgt[k] = 1; st.dl[k] = stagger ? i*.28 : 0; });
+  closing.reverse().forEach((k, i) => { st.tgt[k] = 0; st.dl[k] = stagger ? i*.28 : 0; });
+  run();
+}
+function explodeAll(){ const st = ui.st; if (st.busy) return ui.flash('正在工作，等这一步做完'); st.sel = -1; st.subSel = 0; setTargets(st, [0, 1, 1, 1, 1, 1], true); }
+function collapseAll(){ const st = ui.st; st.sel = -1; st.subSel = 0; setTargets(st, [0, 0, 0, 0, 0, 0], true); }
+function pickSystem(k){
+  const st = ui.st; if (st.busy) return ui.flash('正在工作，等这一步做完');
+  st.sel = k; st.subSel = 0; const w = [0, 0, 0, 0, 0, 0]; w[k] = 1; setTargets(st, w, false);
+}
+function putBack(){ const st = ui.st; st.sel = -1; st.subSel = 0; setTargets(st, [0, 0, 0, 0, 0, 0], false); }
+function pickPart(k, n){
+  const st = ui.st;
+  if (st.sel !== k) return pickSystem(k);
+  st.subSel = st.subSel === n ? 0 : n; run();
+}
+
+/* ----- the working cycle: each step is a list of timed moves; act = the cylinder pair the valve is feeding ----- */
+const STEPS = {
+  hook: { name: '挂桶', segs: [
+    { d: .9, f: (st, t) => { st.hook = Math.min(.999, sstep(t)); } },
+    { d: .5, f: (st, t) => { st.hook = 1; st.clamp = sstep(t); } } ] },
+  lift: { name: '提升', segs: [ { d: 1.1, act: 'lift', f: (st, t) => { st.lift = sstep(t); } } ] },
+  tip: { name: '翻倒', segs: [
+    { d: 1.5, act: 'tip', f: (st, t) => { st.tip = sstep(t); st.lidA = sstep((t - .45)/.45); } },
+    { d: 1.3, f: (st, t) => { st.pour = t; st.binFull = 1 - t; st.hop = Math.max(st.hop, t); } },
+    { d: 1.3, act: 'tip', f: (st, t) => { st.pour = 1; st.tip = 1 - sstep(t); st.lidA = 1 - sstep(t/.6); } },
+    { d: .8, act: 'lift', f: (st, t) => { st.pour = 0; st.lift = 1 - sstep(t); } },
+    { d: .4, f: (st, t) => { st.clamp = 1 - t; } },
+    { d: .8, f: (st, t) => { st.hook = Math.min(.999, 1 - sstep(t)); if (t >= 1){ st.hook = 0; st.binFull = 1; } } } ] },
+  pack: { name: '压缩', segs: [
+    { d: .8, act: 'blade', f: (st, t) => { st.blade = sstep(t); } },
+    { d: 1, act: 'slide', f: (st, t) => { st.slide = sstep(t); } },
+    { d: 1.1, act: 'blade', f: (st, t) => { st.blade = 1 - sstep(t); st.pk = .5*sstep(t); } },
+    { d: 1.3, act: 'slide', f: (st, t) => { st.slide = 1 - sstep(t); st.pk = .5 + .5*sstep(t);
+        st.load = Math.min(1, st.L0 + .2*sstep(t)); st.ej = ejOf(st.load);
+        if (t >= 1){ st.hop = 0; st.pk = 0; st.packed = true; } } } ] },
+  press: { name: '推实', segs: [ { d: 1.2, act: 'eject', f: (st, t) => { st.ej = ejOf(st.load) - 3.2*Math.sin(Math.PI*t); st.dense = Math.min(1, st.d0 + .35*sstep(t)); if (t >= 1) st.packed = false; } } ] },
+  dump: { name: '卸料', segs: [
+    { d: 1.6, act: 'gate', f: (st, t) => { st.gate = sstep(t); } },
+    { d: 2.6, act: 'eject', f: (st, t) => { const e = sstep(t); st.ej = lerp(st.ejS, 43.4, e); st.load = st.L0*(1 - e); st.pile = Math.max(st.pile, e); } },
+    { d: 1.4, act: 'eject', f: (st, t) => { st.load = 0; st.ej = lerp(43.4, EJ0, sstep(t)); } },
+    { d: 1.5, act: 'gate', f: (st, t) => { st.gate = 1 - sstep(t); if (t >= 1) st.dense = 0; } } ] },
+};
+const STEP_ORDER = ['hook', 'lift', 'tip', 'pack', 'press', 'dump'];
+// why a step can't run yet (the hint names the step that has to come first), or '' if it can
+function whyNot(st, id){
+  const pct = Math.round(st.load*100);
+  if (id === 'hook') return st.hook >= 1 ? '桶已挂好：下一步提升' : st.hop > .05 && st.load < 1 ? '' : st.load >= 1 ? '车厢已满：先卸料' : '';
+  if (id === 'lift') return st.hook < 1 ? '先挂桶，再提升' : st.lift >= 1 ? '已经提升：下一步翻倒' : '';
+  if (id === 'tip') return st.hook < 1 ? '先挂桶、提升，再翻倒' : st.lift < 1 ? '先提升，再翻倒' : '';
+  if (id === 'pack') return st.hook >= 1 ? '先把垃圾桶倒完放下' : st.hop < .05 ? '料斗是空的：先挂桶、提升、翻倒' : '';
+  if (id === 'press') return st.hop > .05 ? '先压缩，再推实' : !st.packed ? '先压缩，再推实' : '';
+  if (id === 'dump') return st.load < .999 ? `车厢未满（${pct}%）：继续装桶、压缩` : st.packed ? '先推实，再卸料' : '';
+  return '';
+}
+function doStep(id, quiet){
+  const st = ui.st;
+  if (st.busy){ if (!quiet) ui.flash('正在动作，等这一步做完'); return false; }
+  const w = whyNot(st, id); if (w){ ui.flash(w, 2000); return false; }
+  if (!assembled(st)){ collapseAll(); ui.flash('先合拢，再工作'); st.pending = id; return false; }
+  st.busy = true; st.cur = { id, i: 0, t: 0 }; st.L0 = st.load; st.d0 = st.dense; st.ejS = st.ej;
+  run(); return true;
+}
+function nextAuto(st){
+  if (st.load >= .999) return st.packed ? 'press' : 'dump';
+  if (st.hook < 1 && st.hop < .05) return 'hook';
+  if (st.hook >= 1 && st.lift < 1) return 'lift';
+  if (st.lift >= 1) return 'tip';
+  if (st.hop > .05) return 'pack';
+  if (st.packed) return 'press';
+  return 'hook';
+}
+function toggleAuto(){
+  const st = ui.st;
+  if (st.auto){ st.auto = false; return ui.flash('做完这一步后停下'); }
+  st.auto = true; st.autoN = 0;
+  if (!st.xrT) setXr(1);
+  if (!st.busy) doStep(nextAuto(st), true);
+}
+function setXr(v){ const st = ui.st; st.xrT = v; const b = document.getElementById('xrb'); if (b) b.setAttribute('aria-pressed', !!v); run(); }
+
+/* ----- one clock for everything that moves ----- */
+let loopOn = false;
+function run(){
+  if (loopOn) return; loopOn = true;
+  ui.animate(dt => { const st = ui.st; let busy = false;
+    st.clock += dt;
+    for (const k of ORDER){
+      if (st.dl[k] > 0){ st.dl[k] -= dt; busy = true; continue; }
+      const d = st.tgt[k] - st.p[k]; if (Math.abs(d) < 1e-3){ st.p[k] = st.tgt[k]; continue; }
+      st.p[k] += Math.sign(d)*Math.min(Math.abs(d), dt/.9); busy = true; }
+    for (let n = 1; n <= 25; n++){ const want = st.subSel === n ? 1 : 0, cur = st.pull[n] || 0;
+      if (Math.abs(want - cur) > 1e-3){ st.pull[n] = cur + Math.sign(want - cur)*Math.min(Math.abs(want - cur), dt/.6); busy = true; } else st.pull[n] = want; }
+    const g = Math.sign((st.xrT || 0) - (st.xr || 0)); if (g){ st.xr = clamp01(st.xr + g*dt/.7); busy = true; }
+    if (st.pending && assembled(st)){ const id = st.pending; st.pending = null; doStep(id, true); }
+    if (st.cur){ busy = true;
+      const S = STEPS[st.cur.id], seg = S.segs[st.cur.i];
+      st.cur.t += dt/seg.d; const t = Math.min(1, st.cur.t);
+      st.act = seg.act || null; st.pump = seg.act ? 1 : 0;
+      seg.f(st, t);
+      if (t >= 1){ st.cur.i++; st.cur.t = 0;
+        if (st.cur.i >= S.segs.length){ st.cur = null; st.busy = false; st.act = null; st.pump = 0;
+          if (st.auto){ if (S === STEPS.dump) st.auto = false; else { const nx = nextAuto(st); setTimeout(() => { if (st.auto && !st.busy) doStep(nx, true); }, 250); } }
+        } } }
+    if (!st.cur && st.pile > 0 && st.gate === 0 && st.load === 0){ st.pile = Math.max(0, st.pile - dt/2.2); busy = true; }
+    if (st.zoomMoving) busy = true;
+    if (!busy && !st.auto) loopOn = false;
+    return busy || !!st.auto; });
+}
+
+ui = mountFigure({
+  fig: '08', turn: 'full', title: '压缩式垃圾车 · 结构拆解图', credit: false,
+  size: [196, 62, 72], center: [86, 25], palette: 'mint',
+  state: { p: [0,0,0,0,0,0], tgt: [0,0,0,0,0,0], dl: [0,0,0,0,0,0], E: [0,0,0,0,0,0], sel: -1, subSel: 0, pull: {},
+    hook: 0, clamp: 0, lift: 0, tip: 0, lidA: 0, binFull: 1, pour: 0, hop: 0, pk: 0, slide: 0, blade: 0,
+    load: .6, ej: ejOf(.6), dense: 0, packed: false, gate: 0, pile: 0, pump: 0, act: null, clock: 0, busy: false, auto: false, cur: null },
+  scene,
+  buttons: [
+    { label: '拆解', onClick: () => explodeAll() },
+    { label: '合拢', onClick: () => collapseAll() },
+    { label: '工作', onClick: () => toggleAuto() },
+    { label: '分步', choices: st => STEP_ORDER.map((id, i) => ({ label: `${i + 1} ${STEPS[id].name}`, onClick: () => { st.auto = false; doStep(id); } })) },
+  ],
+  stats: st => [{ label: '装载量', value: Math.round(st.load*100) + '%' }],
+  params: (st, q) => {
+    if (q.has('ex')){ const v = q.get('ex').split('').map(Number); for (const k of ORDER) st.p[k] = st.tgt[k] = v.includes(k) ? 1 : 0; }
+    if (q.has('sel')){ st.sel = +q.get('sel'); st.p[st.sel] = st.tgt[st.sel] = 1; }
+    if (q.has('sub')){ st.subSel = +q.get('sub'); st.pull[st.subSel] = 1; }
+    for (const k of ['hook', 'clamp', 'lift', 'tip', 'lidA', 'hop', 'pk', 'slide', 'blade', 'load', 'gate', 'pile', 'pour', 'dense']) if (q.has(k)) st[k] = +q.get(k);
+    if (q.has('load') || q.has('ej')) st.ej = q.has('ej') ? +q.get('ej') : ejOf(st.load);
+    if (q.has('act')){ st.act = q.get('act'); st.pump = 1; }
+  },
+});
+xrMount(() => ui, () => '');
+(() => {
+  // the switches in Chinese; see-through also wakes the clock (it animates through run())
+  const xb = document.getElementById('xrb'), lb = document.getElementById('lblb');
+  if (xb){ xb.textContent = '透视'; xb.onclick = () => setXr(ui.st.xrT ? 0 : 1); }
+  if (lb){ lb.textContent = '标签'; const o = lb.onclick; lb.onclick = () => { o(); ui.st.zoomMoving = true; run(); }; }
+  // the page's own controls in Chinese; the palette swatches do nothing for this figure, so they go
+  const lw = document.querySelector('label[for=wb]'); if (lw) lw.textContent = '手绘抖动';
+  const pr = document.getElementById('pals'); if (pr) pr.closest('.ctl').style.display = 'none';
+  const vr = document.getElementById('vreset'), vs = document.getElementById('vspin');
+  if (vr){ vr.textContent = '正面视角'; vr.closest('.ctl').querySelector('label').textContent = '视角'; }
+  if (vs) vs.textContent = '自动旋转';
+  // tap a part (a press that does not become a drag): separate its system / pull the part / put it back
+  const svg = document.getElementById('fig'), css = document.createElement('style'); let dn = null;
+  css.textContent = '#fig [data-ps]{cursor:pointer} .tg2{pointer-events:none} #fig .tag{pointer-events:none}';
+  document.head.appendChild(css);
+  svg.addEventListener('pointerdown', e => { if (e.button) return; const g = e.target.closest('[data-ps]'), t = e.target.closest('[data-title]');
+    dn = { x: e.clientX, y: e.clientY, k: g ? +g.dataset.ps : 0, n: g ? +g.dataset.pn : 0, title: t ? +t.dataset.title : 0 }; }, true);
+  svg.addEventListener('pointerup', e => { if (!dn) return; const d = dn; dn = null; if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 5) return;
+    if (d.title) putBack(); else if (d.k) pickPart(d.k, d.n); else if (ui.st.sel > 0) putBack();
+    ui.render(); });
+  svg.addEventListener('pointercancel', () => { dn = null; });
+  window.__ui = ui;
+})();
+run();
+</script></body></html>
