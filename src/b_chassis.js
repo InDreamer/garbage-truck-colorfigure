@@ -36,14 +36,18 @@ function leafPack(x0, x1, y0, y1, zb, leaves, up){
   for (let i = 0; i < leaves; i++){ const sh = (x1 - x0)*i*.13, z0 = up ? zb + i*.9 : zb - (i + 1)*.9;
     gB(x0 + sh, y0, z0, x1 - sh, y1, z0 + .85, CHS, .5, { ink: .8 }); }
 }
+const RAIL_CUTS = [24, 50, 75.5, 104, 138, 160.5, 167, 172];   // where the rails are joined: at cross members, and either side of the radiator
 function buildChassis(st){
   /* frame: two C rails (web + flanges opening inward), cross members, cab mounts, bumper */
   use('ch', 6);
   for (const [yo, sg] of [[RAIL_Y[0], 1], [RAIL_Y[1], -1]]){
     const yi = yo + sg*.6, yf = yo + sg*1.6;
-    gB(24, Math.min(yo, yi), RZ0, 172, Math.max(yo, yi), RZ1, CHS, .7, { ink: 1.6 });
-    gB(24, Math.min(yi, yf), RZ1 - .5, 172, Math.max(yi, yf), RZ1, CHS, .5, { ink: .9 });
-    gB(24, Math.min(yi, yf), RZ0, 172, Math.max(yi, yf), RZ0 + .5, CHS, .5, { ink: .9 });
+    // a rail is built in lengths that meet at the cross members: one 150-unit slab would cut across engine, gearbox and
+    // body in the sort (a long part cannot be put in front of some neighbours and behind others)
+    for (let i = 0; i < RAIL_CUTS.length - 1; i++){ const x0 = RAIL_CUTS[i], x1 = RAIL_CUTS[i+1];
+      gB(x0, Math.min(yo, yi), RZ0, x1, Math.max(yo, yi), RZ1, CHS, .7, { ink: 1.6 });
+      gB(x0, Math.min(yi, yf), RZ1 - .5, x1, Math.max(yi, yf), RZ1, CHS, .5, { ink: .9 });
+      gB(x0, Math.min(yi, yf), RZ0, x1, Math.max(yi, yf), RZ0 + .5, CHS, .5, { ink: .9 }); }
   }
   for (const xc of [27, 50, 75.5, 104, 138, 167]) gB(xc - 1, 17, 17.5, xc + 1, 33, 20.5, CHS, .6, { ink: 1 });
   for (const xc of [143, 168]) for (const y of [17.2, 31.4]) gB(xc - 1.3, y, RZ1, xc + 1.3, y + 1.4, 27, RUB, .5, { ink: .8 });   // cab mounts

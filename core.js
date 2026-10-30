@@ -39,17 +39,19 @@ const camBasis = (yaw, pitch) => { const t = yaw*Math.PI/180, p = pitch*Math.PI/
 const CAM_B0 = camBasis(YAW0, PITCH0);
 // CAM_LIM: how far (deg) the camera may turn either side of the front view; null = all the way round (set per figure)
 let CAM_LIM = null;
-function setCam(yaw, pitch){ YAW = CAM_LIM == null ? yaw : Math.max(YAW0 - CAM_LIM, Math.min(YAW0 + CAM_LIM, yaw));
+function setCam(yaw, pitch){ if (!Number.isFinite(yaw)) yaw = YAW0; if (!Number.isFinite(pitch)) pitch = PITCH0;
+  YAW = CAM_LIM == null ? yaw : Math.max(YAW0 - CAM_LIM, Math.min(YAW0 + CAM_LIM, yaw));
   PITCH = CAM_LIM == null ? Math.max(6, Math.min(78, pitch)) : Math.max(15, Math.min(62, pitch)); const b = camBasis(YAW, PITCH); CAM_R = b.R; CAM_U = b.U; CAM_V = b.V; CAM_D = CAM_U.map(v => -v); }
 setCam(YAW0, PITCH0);
 const camDot = (a,b) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
-const rotV = n => { const r = camDot(n,CAM_R), u = camDot(n,CAM_U), v = camDot(n,CAM_V); return [0,1,2].map(i => CAM_B0.R[i]*r + CAM_B0.U[i]*u + CAM_B0.V[i]*v); };
+const rotV = n => { const r = camDot(n,CAM_R), u = camDot(n,CAM_U), v = camDot(n,CAM_V);
+  return [CAM_B0.R[0]*r + CAM_B0.U[0]*u + CAM_B0.V[0]*v, CAM_B0.R[1]*r + CAM_B0.U[1]*u + CAM_B0.V[1]*v, CAM_B0.R[2]*r + CAM_B0.U[2]*u + CAM_B0.V[2]*v]; };
 // the light's ground direction turns with the viewer's yaw only (shadows always fall toward the lower left of the screen)
 const yawTurn = ([x,y]) => { const t = (YAW - YAW0)*Math.PI/180, c = Math.cos(t), s = Math.sin(t); return [x*c - y*s, x*s + y*c]; };
 const rotXY = (x,y) => [x, y];                                                // kept for old callers
 const P0 = (x,y,z) => [(x-y)*C + OX, (x+y)*S - z + OY];                       // raw iso
-const P  = (x,y,z) => { const q = [x-RC[0], y-RC[1], z-RCZ];
-  return [CAM_K*camDot(q,CAM_R) + (RC[0]-RC[1])*C + OX, CAM_K*camDot(q,CAM_D) + (RC[0]+RC[1])*S - RCZ + OY]; };
+const P  = (x,y,z) => { const dx = x-RC[0], dy = y-RC[1], dz = z-RCZ;
+  return [CAM_K*(dx*CAM_R[0] + dy*CAM_R[1] + dz*CAM_R[2]) + (RC[0]-RC[1])*C + OX, CAM_K*(dx*CAM_D[0] + dy*CAM_D[1] + dz*CAM_D[2]) + (RC[0]+RC[1])*S - RCZ + OY]; };
 const Dv = (x,y,z) => [CAM_K*camDot([x,y,z],CAM_R), CAM_K*camDot([x,y,z],CAM_D)];
 // distance toward the viewer: draw parts with smaller depth first
 const depthOf = p => camDot(p, CAM_V);
@@ -84,7 +86,7 @@ const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]], dot=(a,b)=>a[0]*b[0]+a[1]*b[1]
 const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
 const norm=a=>{ const l=Math.hypot(...a)||1; return a.map(v=>v/l); };
 const avg=ps=>ps.reduce((s,p)=>[s[0]+p[0]/ps.length,s[1]+p[1]/ps.length,s[2]+p[2]/ps.length],[0,0,0]);
-const vis = n => { const r = rotV(n); return r[0]+r[1]+r[2] > 1e-6; };   // viewer looks from (+1,+1,+1) after the turn
+const vis = n => camDot(n,CAM_V) > 1e-6/Math.sqrt(3);
 const facing = vis;                                                       // readable alias: is this face toward the viewer?
 const SHADOW_K = 0.85, AZ_MIN = 20, AZ_MAX = 160;
 // cast shadows are drawn shorter than the shading light implies (0.45 × height instead of 0.85 ×): long shadows of tall
@@ -101,7 +103,9 @@ const step3 = (d, hi, lo, m) => { const ss = (a, b, x) => { const k = Math.min(1
   return a >= 1 ? m.l : b <= 0 ? m.d : a > 0 ? mix(m.m, m.l, a) : b < 1 ? mix(m.d, m.m, b) : m.m; };
 const tone  = (n,m) => step3(dot(rotV(n),L),   -.15, -.45, m);   // exterior, follows the sun
 const toneI = (n,m) => step3(dot(rotV(n),LIN),  .6,   .05, m);   // interior / props
-const mix = (a,b,t) => '#' + [1,3,5].map(i => Math.round(parseInt(a.substr(i,2),16)*(1-t) + parseInt(b.substr(i,2),16)*t).toString(16).padStart(2,'0')).join('');
+const mix = (a,b,t) => { const full = c => c.length === 4 ? '#' + [...c.slice(1)].map(x => x+x).join('') : c;
+  a = full(a); b = full(b); t = Math.max(0, Math.min(1, t));
+  return '#' + [1,3,5].map(i => Math.round(parseInt(a.substr(i,2),16)*(1-t) + parseInt(b.substr(i,2),16)*t).toString(16).padStart(2,'0')).join(''); };
 const matOf = hex => ({ l:hex, m:mix(hex,'#000000',.16), d:mix(hex,'#000000',.42) });
 const ease = t => t<.5 ? 2*t*t : 1-Math.pow(-2*t+2,2)/2;
 
@@ -109,7 +113,7 @@ const ease = t => t<.5 ? 2*t*t : 1-Math.pow(-2*t+2,2)/2;
 const ink   = (d,w=1.0) => `<path d="${d}" fill="none" stroke="${INK}" stroke-width="${w}" stroke-linejoin="round" stroke-linecap="round"/>`;
 const fill  = (d,c,extra='') => `<path d="${d}" fill="${c}" ${extra}/>`;
 const face  = (d,c) => `<path d="${d}" fill="${c}" stroke="${c}" stroke-width=".7" stroke-linejoin="round"/>`;
-const shape = (pts,c,w=.9) => fill(pd(pts),c) + (w ? ink(pd(pts),w) : '');
+const shape = (pts,c,w=.9) => `<path d="${pd(pts)}" fill="${c}"${w ? ` stroke="${INK}" stroke-width="${w}" stroke-linejoin="round" stroke-linecap="round"` : ''}/>`;
 const line  = (pts,w=.9) => ink(pd(pts,false),w);
 // Loft between two rings of equal length (closed). colour(n) picks each strip's fill; flip = seen from inside.
 function loft(A, B, colour, flip=false){
@@ -231,7 +235,8 @@ const CORE_CSS = `
   header{width:100%;max-width:760px;display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
   header h1{font-size:13px;font-weight:600;margin:0;letter-spacing:.02em} header span{color:var(--muted)}
   #fig{width:100%;max-width:760px;height:auto;display:block;margin:4px 0 8px;user-select:none;overflow:visible}
-  #fig{cursor:grab;touch-action:pan-y} #fig.drag{cursor:grabbing} #fig [data-act]{cursor:pointer}
+  #fig{cursor:grab;touch-action:none} #fig.drag{cursor:grabbing} #fig [data-act]{cursor:pointer}
+  #fig.moving #art{filter:none}
   #readout, .idea{display:none}   /* status line + big idea are off: the buttons and motion tell the story */
   .idea{width:100%;max-width:760px;margin:-6px 0 16px;font-size:12.5px;line-height:1.5;text-align:center;color:var(--ink)}
   .idea strong{letter-spacing:.12em;text-transform:uppercase;font-size:11px;margin-right:8px}
@@ -264,9 +269,13 @@ const CORE_CSS = `
   .chip{white-space:nowrap;font:inherit;font-size:11.5px;font-weight:700;color:var(--ink);background:var(--paper);border:1.5px solid var(--ink);border-radius:8px;padding:4px 8px;cursor:pointer;box-shadow:2px 2px 0 var(--ink)}
   .chip:hover{background:var(--accent,#f4b829);transform:translate(-1px,-1px)}
   .chip.current{background:var(--ink);color:var(--paper)} .chip.current:hover{background:var(--ink);transform:none}
+  .dot{display:inline-block;width:9px;height:9px;border-radius:50%;border:1.2px solid var(--ink);margin-right:6px;vertical-align:-1px;background:#ccc}
+  .chip.current .dot{border-color:var(--paper)}
   .chip.off{opacity:.45} .chip.off:hover{transform:none;background:var(--paper)}
+  .chiph{flex:0 0 100%;font-size:10.5px;letter-spacing:.1em;color:var(--muted);margin:2px 0 -2px} .chiph:not(:first-child){margin-top:4px}
+  .chips .pnl{flex:0 0 100%;min-width:0}
   
-  @media (max-width:560px){body{padding:14px 12px 24px}header span,.actions .cap{display:none}.actions{flex-direction:row;flex-wrap:wrap;gap:6px}.act{font-size:12px;padding:4px 11px}.stats{position:static;flex-direction:row;justify-content:flex-end;gap:18px;margin-bottom:4px}.actions{position:static;max-width:none;margin:6px 0 4px}.chips{left:0;top:calc(100% + 8px)}}
+  @media (max-width:560px){body{padding:14px 12px 24px}header span,.actions .cap{display:none}.actions{flex-direction:row;flex-wrap:wrap;gap:6px}.act{font-size:12px;padding:4px 11px}.stats{position:static;flex-direction:row;justify-content:flex-end;gap:18px;margin-bottom:4px}.actions{position:relative;max-width:none;margin:6px 0 4px}.stepwrap{position:static}.chips{left:0;right:0;width:auto;max-width:none;top:calc(100% + 8px)}}
   .controls{width:100%;max-width:760px;display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px 28px;border-top:1px solid var(--rule);padding-top:16px}
   .ctl{display:flex;flex-direction:column;gap:6px}
   .ctl label{color:var(--muted);font-size:11px;letter-spacing:.08em;text-transform:uppercase}
@@ -295,12 +304,17 @@ const filterFor = k => `<filter id="hand" x="-3%" y="-3%" width="106%" height="1
      scene: (st, m) => svgString,  // m = current palette {l,m,d}
      readout: st => 'text',        // status line under the figure
      buttons: [{label, onClick(st, ui)}      // listed in the order the user should do them
-               | {label, choices: st => [{label, onClick(st,ui), current?, disabled?, why?}]}],   // opens a picker
+               | {label, swatch?: st => colour, choices?: st => [{label, onClick(st,ui), current?, disabled?, why?} | {heading}],   // opens a picker
+                  panel?: (st, ui, close) => HTMLElement}],   // ...and/or a free-form panel under the chips
      stats: st => [{label, value, small?}],   // optional: big numbers top-right (credit, change, score)
      credit: false,                // optional: hide the small "Made with Colorfigures" link
      acts: { name(st, el, ui){} },  // clicks on act(name, …) groups; el has dataset
      params(st, q){}               // optional: read URLSearchParams for screenshot states
    })  -> ui = { st, render, animate(stepFn), flash(text,ms) }
+   {heading:'text'} in choices = a small non-clickable section label that starts a new group of chips.
+   panel(st, ui, close) is called each time the picker opens and its element is shown under the chips (a colour picker, a slider…).
+   Clicks and presses inside it do not close the picker (it closes when the user clicks elsewhere or calls close()); the panel updates
+   itself while the user works, the chips are not redrawn. A button with a panel may leave choices out.
    animate(step): calls step(dt seconds) every frame and re-renders until step returns false. */
 addEventListener('error', e => { document.documentElement.dataset.errors = (document.documentElement.dataset.errors || '') + ' ' + e.message + ';'; });
 /* The hand-drawn filter's noise never changes, but browsers recompute every feTurbulence each time the drawing changes
@@ -393,8 +407,8 @@ function mountFigure(cfg){
   bakeNoise(svg);
 
   const art = document.getElementById('art'), readout = document.getElementById('readout');
-  const ui = { st };
-  ui.render = () => { _clipN = 0; document.documentElement.style.setProperty('--accent', PALS[st.pal].l); art.innerHTML = inkScale(cfg.scene(st, PALS[st.pal])); if (!ui._flash) readout.textContent = cfg.readout ? cfg.readout(st) : ''; if (ui.drawStats) ui.drawStats(); };
+  const ui = { st }, syncBtn = [];      // syncBtn: per-button updaters (a colour dot on a button follows the figure's state)
+  ui.render = () => { _clipN = 0; document.documentElement.style.setProperty('--accent', PALS[st.pal].l); art.innerHTML = inkScale(cfg.scene(st, PALS[st.pal])); if (!ui._flash) readout.textContent = cfg.readout ? cfg.readout(st) : ''; if (ui.drawStats) ui.drawStats(); for (const fn of syncBtn) fn(); };
   // big numbers in the top-right corner (credit, change, score…); a value that changes gets a little bump
   const statsEl = document.getElementById('stats'), prevStats = {};
   ui.drawStats = () => { if (!statsEl) return;
@@ -405,42 +419,46 @@ function mountFigure(cfg){
   const toast = document.getElementById('toast');
   ui.flash = (text, ms=1600) => { ui._flash = true; readout.textContent = text; toast.textContent = text;
     toast.style.top = ((document.getElementById('btns') ? document.getElementById('btns').offsetTop + document.getElementById('btns').offsetHeight : 0) + 8) + 'px'; toast.classList.add('show');
-    clearTimeout(flashT); flashT = setTimeout(() => { ui._flash = false; toast.classList.remove('show'); ui.render(); }, ms); };
+    clearTimeout(flashT); flashT = setTimeout(() => { ui._flash = false; toast.classList.remove('show'); ui.invalidate(); }, ms); };
   // One frame driver for every running animation: each frame runs all the steps, then draws once (two animations at
   // the same time no longer draw twice). It follows the screen's frames, with a timer fallback for when frames don't
   // come (headless shots, a hidden tab). ui.invalidate() asks for one redraw on the next frame (used while dragging).
-  const steps = new Set(); let driving = false, lastT = 0, fbT = 0;
-  const frame = () => { if (!driving) return; driving = false; clearTimeout(fbT);
+  const steps = new Set(); let driving = false, lastT = 0, fbT = 0, raf = 0, generation = 0, drag = null;
+  const motion = () => svg.classList.toggle('moving', steps.size > 0 || !!(drag && drag.moved));
+  const frame = id => { if (!driving || id !== generation) return; driving = false; cancelAnimationFrame(raf); clearTimeout(fbT);
     const now = performance.now(), dt = Math.max(0, Math.min(.05, (now - lastT) / 1000)); lastT = now;
     for (const s of [...steps]) if (s(dt) === false) steps.delete(s);
-    ui.render(); if (steps.size) drive(); };
-  const drive = () => { if (driving) return; driving = true; requestAnimationFrame(frame); fbT = setTimeout(frame, 60); };
-  ui.animate = step => { if (!steps.size && !driving) lastT = performance.now(); steps.add(step); drive(); };
+    motion(); ui.render(); if (steps.size) drive(); };
+  const drive = () => { if (driving) return; driving = true; const id = ++generation;
+    raf = requestAnimationFrame(() => frame(id)); fbT = setTimeout(() => frame(id), 60); };
+  ui.animate = step => { if (!steps.size && !driving) lastT = performance.now(); steps.add(step); motion(); drive(); };
   ui.invalidate = () => drive();
 
   // clickable parts react on press, not on click: while something animates, the scene is redrawn every frame, so the
   // element under the pointer is replaced between press and release and a 'click' would never fire
   svg.addEventListener('pointerdown', e => { if (e.button) return; const a = e.target.closest('[data-act]'); if (!a || !cfg.acts || !cfg.acts[a.dataset.act]) return;
-    e.preventDefault(); cfg.acts[a.dataset.act](st, a, ui); ui.render(); });
+    e.preventDefault(); cfg.acts[a.dataset.act](st, a, ui); ui.invalidate(); });
   // orbit: drag anywhere that is not a clickable part (the machine turns the way the finger moves); arrow keys nudge; double-click eases back to the front view
-  let drag = null, spin = false, camAnim = 0;
-  const camTo = (y, p, ms=700) => { const y0 = YAW, p0 = PITCH, dy = ((y - y0 + 540) % 360) - 180, id = ++camAnim; let t = 0;
+  let spin = false, camAnim = 0, spinGen = 0;
+  const camTo = (y, p, ms=700) => { const y0 = YAW, p0 = PITCH, dy = ((y - y0 + 180) % 360 + 360) % 360 - 180, id = ++camAnim; let t = 0;
     ui.animate(dt => { if (id !== camAnim) return false; t += dt*1000; const k = Math.min(1, t / ms), e = ease(k); setCam(y0 + dy*e, p0 + (p - p0)*e); return k < 1; }); };
   ui.camTo = camTo;
-  svg.addEventListener('pointerdown', e => { if (e.button || e.target.closest('[data-act]')) return;
-    camAnim++; drag = { x:e.clientX, y:e.clientY, yaw:YAW, pitch:PITCH }; svg.classList.add("drag"); try { svg.setPointerCapture(e.pointerId); } catch {} });
-  svg.addEventListener('pointermove', e => { if (!drag) return; const k = 300 / svg.getBoundingClientRect().width;
+  svg.addEventListener('pointerdown', e => { if (e.button || e.isPrimary === false || drag || e.target.closest('[data-act]')) return;
+    camAnim++; drag = { id:e.pointerId, x:e.clientX, y:e.clientY, lastX:e.clientX, lastY:e.clientY, distance:0, moved:false, yaw:YAW, pitch:PITCH }; svg.classList.add("drag"); try { svg.setPointerCapture(e.pointerId); } catch {} });
+  svg.addEventListener('pointermove', e => { if (!drag || e.pointerId !== drag.id) return;
+    drag.distance += Math.hypot(e.clientX - drag.lastX, e.clientY - drag.lastY); drag.lastX = e.clientX; drag.lastY = e.clientY;
+    if (drag.distance <= 5 && !drag.moved) return; drag.moved = true; motion(); const k = 300 / svg.getBoundingClientRect().width;
     setCam(drag.yaw + (e.clientX - drag.x)*.55*k, drag.pitch + (e.clientY - drag.y)*.35*k); ui.invalidate(); });
-  const endDrag = () => { drag = null; svg.classList.remove('drag'); };
-  svg.addEventListener('pointerup', endDrag); svg.addEventListener('pointercancel', endDrag);
+  const endDrag = e => { if (!drag || e.pointerId !== drag.id) return; drag = null; svg.classList.remove('drag'); motion(); };
+  svg.addEventListener('pointerup', endDrag); svg.addEventListener('pointercancel', endDrag); svg.addEventListener('lostpointercapture', endDrag);
   svg.addEventListener('dblclick', e => { if (!e.target.closest('[data-act]')) camTo(YAW0, PITCH0); });
   addEventListener('keydown', e => { const k = { ArrowLeft:[-15,0], ArrowRight:[15,0], ArrowUp:[0,8], ArrowDown:[0,-8] }[e.key];
     if (!k || window.GAME_KEYS || /input|textarea/i.test(e.target.tagName)) return; e.preventDefault(); camTo(YAW + k[0], PITCH + k[1], 260); });   // a game figure keeps the arrows for play
-  document.getElementById('vreset').onclick = () => { spin = false; vsp.setAttribute('aria-pressed', false); camTo(YAW0, PITCH0); };
+  document.getElementById('vreset').onclick = () => { spin = false; spinGen++; vsp.setAttribute('aria-pressed', false); camTo(YAW0, PITCH0); };
   const vsp = document.getElementById('vspin');
-  vsp.onclick = () => { spin = !spin; vsp.setAttribute('aria-pressed', spin); camAnim++;
+  vsp.onclick = () => { spin = !spin; vsp.setAttribute('aria-pressed', spin); camAnim++; const id = ++spinGen;
     let dir = 1;   // with a turning limit, the turntable swings back and forth inside it
-    if (spin) ui.animate(dt => { if (!spin) return false; if (!drag){ let y = YAW + dir*dt*18;
+    if (spin) ui.animate(dt => { if (!spin || id !== spinGen) return false; if (!drag){ let y = YAW + dir*dt*18;
       if (CAM_LIM != null && Math.abs(y - YAW0) >= CAM_LIM - .5){ dir = -dir; y = YAW + dir*dt*18; } setCam(y, PITCH); } return true; }); };
   if (q.has('yaw') || q.has('pitch')) setCam(+(q.get('yaw') ?? YAW0), +(q.get('pitch') ?? PITCH0));
   const btns = document.getElementById('btns');
@@ -448,22 +466,30 @@ function mountFigure(cfg){
   if (btns) cfg.buttons.forEach((b, i) => {
     const wrap = document.createElement('div'); wrap.className = 'stepwrap';
     const el = document.createElement('button'); el.className = 'act';
-    el.innerHTML = `${b.label}${b.choices ? '<span class="car">▾</span>' : ''}`;
+    el.innerHTML = `${b.swatch ? '<i class="dot"></i>' : ''}${b.label}${b.choices || b.panel ? '<span class="car">▾</span>' : ''}`;
+    if (b.swatch){ const dot = el.querySelector('.dot'), paint = () => { dot.style.background = b.swatch(st); }; paint(); syncBtn.push(paint); }
     wrap.appendChild(el); btns.appendChild(wrap); stepEls.push(el);
-    if (!b.choices){ el.onclick = () => { closeChips(); b.onClick(st, ui); ui.render(); }; return; }
+    if (!b.choices && !b.panel){ el.onclick = () => { closeChips(); b.onClick(st, ui); ui.invalidate(); }; return; }
     const chips = document.createElement('div'); chips.className = 'chips'; wrap.appendChild(chips);
     el.onclick = e => { e.stopPropagation(); const open = !wrap.classList.contains('open'); closeChips();
       if (!open) return;
       chips.innerHTML = '';
       // every choice stays clickable, so nothing silently ignores a press:
+      //   swatch:'#rrggbb' = a colour dot before the label (a button may also carry swatch: st => colour)
       //   current:true  = the one in use (shown selected); a press just says so
       //   disabled:true = not possible right now (shown faded); a press says why (c.why, or a generic note)
-      for (const c of b.choices(st)){ const ch = document.createElement('button'); ch.className = 'chip' + (c.current ? ' current' : c.disabled ? ' off' : ''); ch.textContent = c.label;
+      //   heading:'text' = a section label, not a button
+      for (const c of b.choices ? b.choices(st) : []){
+        if (c.heading){ const h = document.createElement('div'); h.className = 'chiph'; h.textContent = c.heading; chips.appendChild(h); continue; }
+        const ch = document.createElement('button'); ch.className = 'chip' + (c.current ? ' current' : c.disabled ? ' off' : '');
+        if (c.swatch){ const dot = document.createElement('i'); dot.className = 'dot'; dot.style.background = c.swatch; ch.appendChild(dot); }   // swatch: a colour dot before the label
+        ch.appendChild(document.createTextNode(c.label));
         if (c.current) ch.setAttribute('aria-pressed', 'true');
         ch.onclick = ev => { ev.stopPropagation(); closeChips();
           if (c.current) return ui.flash(`${c.label} — already set`);
           if (c.disabled) return ui.flash(c.why || `${c.label} isn't possible right now`);
-          c.onClick(st, ui); ui.render(); }; chips.appendChild(ch); }
+          c.onClick(st, ui); ui.invalidate(); }; chips.appendChild(ch); }
+      if (b.panel){ const pn = b.panel(st, ui, closeChips); pn.classList.add('pnl'); for (const t of ['pointerdown', 'click']) pn.addEventListener(t, ev => ev.stopPropagation()); chips.appendChild(pn); }
       wrap.classList.add('open'); };
   });
   function closeChips(){ document.querySelectorAll('.stepwrap.open').forEach(w => w.classList.remove('open')); }
@@ -473,7 +499,7 @@ function mountFigure(cfg){
   const pals = document.getElementById('pals');
   for (const [k,p] of Object.entries(PALS)){
     const b = document.createElement('button'); b.className='sw'; b.title=k; b.style.background=p.l; b.setAttribute('aria-pressed', k===st.pal);
-    b.onclick = () => { st.pal=k; [...pals.children].forEach(c=>c.setAttribute('aria-pressed', c===b)); ui.render(); };
+    b.onclick = () => { st.pal=k; [...pals.children].forEach(c=>c.setAttribute('aria-pressed', c===b)); ui.invalidate(); };
     pals.appendChild(b);
   }
   // labels: the switch appears when the figure draws any tag(); ?labels=0 starts with them hidden

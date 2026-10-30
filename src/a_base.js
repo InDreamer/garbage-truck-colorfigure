@@ -6,7 +6,7 @@
    - Power: the engine drives the gearbox; a PTO (取力器) on the gearbox side turns a gear pump. The pump draws oil from
      the tank on the frame rail and sends it along the frame to the multi-way valve (控制阀组) on the tailgate side;
      the valve sends it to one pair of cylinders at a time and the return oil flows back to the tank.
-   - Bin lifter (挂桶式上料机构), bolted to the tailgate below the loading sill: the worker rolls a 240 L bin in, its lip
+   - Bin lifter (挂桶式上料机构), bolted to the tailgate below the loading sill: the worker rolls a 100-1100 L bin in, its lip
      drops onto the comb and the clamp closes; the lift cylinders raise the carriage on the arms; the tip cylinders turn
      the arms about the pivot shaft over the sill, the lid falls open and the refuse drops into the hopper (进料口).
    - Packer in the tailgate (填装器): a slide plate (滑板) runs in two inclined guides, driven by two long slide
@@ -30,7 +30,8 @@
               opening . mudguards + flaps on the body underside . reflective stripes, lamps
    3 LIFTER   2 mount plates bolted to the tailgate under the sill + pivot shaft . 2 arms on the shaft . carriage with
               comb and clamp sliding on the arms . 2 lift cylinders (arm foot to carriage) . 2 tip cylinders (mount
-              plate to the crank on the shaft) . green 240 L bin on its wheels
+              plate to the crank on the shaft) . a bin (5 styles: wheelie, 4-wheel cart, drum, dome, pedal; 100-1100 L;
+              four waste-sorting colours; src/e_bins.js)
    4 HYDRAULIC gear pump on the PTO . oil tank on brackets on the left rail (breather, sight glass, return filter) .
               valve block with levers on the tailgate's left side . hoses pump -> valve -> every cylinder pair, return
               -> tank, clipped along the rails, under the body floor and over the tailgate hinge
@@ -51,7 +52,8 @@ const RED  = { l:'#f0614f', m:'#cf4131', d:'#88251a' };
 const ENG  = { l:'#5c6066', m:'#46494e', d:'#2d2f33' };
 const ALU  = { l:'#e9ecec', m:'#c3c9cb', d:'#8b9497' };
 const RUB  = { l:'#3d3d40', m:'#2a2a2c', d:'#161617' };
-const AMB = '#f6b73c', GLASS = '#bfe0ea', RFL = '#e8463a';
+const AMB = '#f6b73c', GLASS = '#bfe0ea';
+let RFL = '#e8463a';     // reflective red: a skin (src/g_skin.js) may repaint it, like the CABW / GRN / GRND / ORG palettes above
 const SYSC = ['', '#3b7be0', '#45a33a', '#ef8a1c', '#5a50d4', '#e0463a'];
 const SYSN = ['', '驾驶室与底盘', '垃圾箱', '上料机构', '液压系统', '其他部件'];
 const PNAME = ['', '驾驶室', '发动机', '变速箱', '传动轴', '前后桥', '车架', '车轮/轮胎', '箱体', '压缩装置', '推板', '侧板', '后门', '密封条',
@@ -83,7 +85,8 @@ const rotN = (n, a) => { const s2 = Math.sin(a), c2 = Math.cos(a); return [n[0]*
    ch   frame rails and all that hangs on them        cab   the cab
    body subframe, box, ejector                        gate  tailgate (turns on the top hinges)
    lift lifter mount (on the tailgate)                arm   the tipping arms (turn on the pivot shaft)
-   carr carriage + comb (slides up the arms)          bin   the green bin (hooked: rides the carriage)          */
+   carr carriage + comb (slides up the arms)          bin   the bin (hooked: rides the carriage)
+   olb  the bin just swapped out (slides away; only while a swap shows)                                                  */
 const FT = {}, FN = {}, FT0 = {};
 function makeFrames(st, e, T, N){
   const ga = -st.gate*68*Math.PI/180, ta = -st.tip*135*Math.PI/180, lh = st.lift*7;
@@ -95,9 +98,13 @@ function makeFrames(st, e, T, N){
   T.lift = p => vadd(T.gate(p), liftO); N.lift = N.gate;
   T.arm = p => T.lift(rotXZ(p, PIV, ta)); N.arm = n => rotN(rotN(n, ta), ga);
   T.carr = p => T.arm([p[0], p[1], p[2] + lh]); N.carr = N.arm;
-  const bx = -8*(1 - st.hook);
-  T.bin = p => st.hook >= 1 ? T.carr(p) : T.lift([p[0] + bx, p[1], p[2]]);
-  N.bin = n => st.hook >= 1 ? N.carr(n) : N.lift(n);
+  // the bin hangs by its lifting lip: a bin whose lip sits lower than the comb (120 L) is raised by bin.dz while it hooks on
+  const bx = -8*(1 - st.hook), dz = binSpec(st).dz;
+  // a swap (st.swapT 1 -> 0, only a picture: the state already holds the new bin): the new bin slides in from behind, the old one (frame 'olb') slides off sideways
+  const sw = st.swapT > 0 ? st.swapT : 0, ou = 1 - sw;
+  T.bin = p => st.hook >= 1 ? T.carr([p[0], p[1], p[2] + dz]) : vadd(vadd([p[0] + bx - 20*sw*sw*(1 - st.hook), p[1], p[2] + dz*st.hook], bodyO), liftO);
+  N.bin = n => st.hook >= 1 ? N.carr(n) : n;
+  T.olb = p => vadd(vadd([p[0] - 8, p[1] + 46*ou*ou, p[2]], bodyO), liftO); N.olb = n => n;
 }
 // FT: where every frame is now; FT0: the same with nothing taken apart (the hydraulic system, taken apart, keeps its
 // hoses in their assembled shape; left in place, its pieces follow whatever they are fixed to)
@@ -171,34 +178,39 @@ function gPr(prof, axis, c0, c1, m, o = {}){
 }
 // cylinder / rod between two local points (radius r, o.r1 at b)
 function gR(a, b, r, m, w = .7, o = {}){
-  const A = o.world ? a : wpt(a), Bp = o.world ? b : wpt(b), r1 = o.r1 ?? r, d = norm(sub(Bp, A)), u = norm(cross(d, Math.abs(d[2]) < .9 ? [0,0,1] : [1,0,0])), v = cross(d, u), pts = [];
-  for (const [e, rr] of [[A, r], [Bp, r1]]) for (let i = 0; i < 8; i++){ const t = i/8*2*Math.PI; pts.push([0,1,2].map(k => e[k] + rr*(Math.cos(t)*u[k] + Math.sin(t)*v[k]))); }
-  // planes from the circumscribed octagon, so the true round part is always inside them
-  const kc = 1/Math.cos(Math.PI/8), oct = pts.map((q, i) => { const e = i < 8 ? A : Bp; return [0,1,2].map(k => e[k] + (q[k] - e[k])*kc); });
-  return push(rod(A, Bp, r, m, o.sh || toneI, w, r1, o.sides || 14) + (o.deco ? o.deco() : ''), pts, { ...o, planes: planesOf(oct.slice(0, 8), oct.slice(8)) });
+  const A = o.world ? a : wpt(a), Bp = o.world ? b : wpt(b);
+  if (Math.hypot(...sub(Bp, A)) < 1e-9) return null;
+  const r1 = o.r1 ?? r, sides = o.sides || 14, d = norm(sub(Bp, A)), u = norm(cross(d, Math.abs(d[2]) < .9 ? [0,0,1] : [1,0,0])), v = cross(d, u), pts = [];
+  for (const [e, rr] of [[A, r], [Bp, r1]]) for (let i = 0; i < sides; i++){ const t = i/sides*2*Math.PI, c = Math.cos(t)*rr, s = Math.sin(t)*rr; pts.push([0,1,2].map(k => e[k] + u[k]*c + v[k]*s)); }
+  return push(rod(A, Bp, r, m, o.sh || toneI, w, r1, sides) + (o.deco ? o.deco() : ''), pts, { ...o, planes: planesOf(pts.slice(0, sides), pts.slice(sides)) });
 }
 // hydraulic cylinder: barrel from a toward b (length bl), chromed rod for the rest
 function gCyl(a, b, rb, bl, m, o = {}){
   if (!o.world){ a = wpt(a); b = wpt(b); }
-  const L = Math.hypot(...sub(b, a)), d = sub(b, a).map(v => v/L), bl2 = Math.min(bl, L - .6), e = vadd(a, vsc(d, bl2)), ow = { ...o, world: true };
-  const p1 = gR(a, e, rb, m, .8, ow), p2 = gR(vadd(e, vsc(d, -.4)), b, rb*.45, ALU, .6, ow);
-  return [p1, p2];
+  const L = Math.hypot(...sub(b, a)); if (L < 1e-9) return [];
+  const d = sub(b, a).map(v => v/L), bl2 = Math.max(0, Math.min(bl, L - .6)), e = vadd(a, vsc(d, bl2)), ow = { ...o, world: true };
+  const p1 = gR(a, e, rb, m, .8, ow), p2 = gR(vadd(a, vsc(d, Math.max(0, bl2 - .4))), b, rb*.45, ALU, .6, ow);
+  return [p1, p2].filter(Boolean);
 }
 // hose along points (a point may be {fr, p} to sit in another frame), cut into pieces so it sorts with solids;
 // while oil flows a bright dash runs along it (dir -1: the other way)
 function gHose(pts, flow, dir = 1, wd = .55){
   const W = pts.map(p => p.fr ? wAt(p.fr, p.p) : wpt(p));
   let acc = 0;
+  const hoseId = PARTS.length;                 // pieces of one hose share an id (and are never ordered against their neighbour)
   for (let i = 0; i < W.length - 1; i++){
     const a = W[i], b = W[i+1], d2 = pd([a, b], false), ln = Math.hypot(...sub(b, a));
+    if (ln < 1e-6) continue;
     let s = `<path d="${d2}" fill="none" stroke="${INK}" style="stroke-width:${f(wd*2 + .45)}" stroke-linecap="round"/><path d="${d2}" fill="none" stroke="#2f3a5c" style="stroke-width:${f(wd*2)}" stroke-linecap="round"/>`;
     if (flow > 0) s += `<path d="${d2}" fill="none" stroke="#86c8ff" style="stroke-width:${f(wd*1.1)}" stroke-dasharray="2.2 2.4" stroke-dashoffset="${f(acc - dir*GST.clock*16)}" stroke-linecap="round" opacity="${f(flow)}"/>`;
     acc += ln;
-    const bb = bboxOf([a, b]); bb[0] = bb[0].map(v => v - wd); bb[1] = bb[1].map(v => v + wd);
-    PARTS.push({ svg: s, pts: [a, b, vadd(a, [0, 0, .01]), vadd(b, [0, 0, .01])], box: bb, sys: 4, n: 21, shell: false, rank: 0, hose: true });
+    // a hose piece is a thin square-section rod: a real convex solid, so it sorts like every other part
+    const d = norm(sub(b, a)), u = norm(cross(d, Math.abs(d[2]) < .9 ? [0,0,1] : [1,0,0])), v = cross(d, u), hw = wd + .22, ring = e => [[1,1],[-1,1],[-1,-1],[1,-1]].map(([cu, cv]) => [0,1,2].map(k => e[k] + hw*(cu*u[k] + cv*v[k])));
+    const A = ring(a), B = ring(b), pts = [...A, ...B];
+    PARTS.push({ svg: s, pts, planes: planesOf(A, B), box: bboxOf(pts), sys: 4, n: 21, shell: false, rank: 0, hose: true, seg: hoseId });
   }
 }
 // decoration on a local plane face: draws fn() only while the face (local normal n) faces the viewer
 const onF = (n, fn) => fvis(n) ? fn() : '';
-const dpoly = (pts, col, w = .6) => fill(wpd(pts), col) + (w ? ink(wpd(pts), w) : '');
+const dpoly = (pts, col, w = .6) => shape(pts.map(wpt), col, w);
 const dline = (pts, w = .6, col = INK) => `<path d="${wpd(pts, false)}" fill="none" stroke="${col}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`;

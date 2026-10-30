@@ -1,16 +1,21 @@
 
 /* ================= painter's order =================
-   Two parts that overlap on screen are ordered by, in turn: boxes separated along an axis; one part lying wholly
-   outside a face plane of the other (convex parts); a part inside a shell before the shell; then depth. */
-function polysOverlap(A, B){
-  for (const poly of [A, B]){
-    for (let i = 0; i < poly.length; i++){
-      const p = poly[i], q = poly[(i+1) % poly.length], nx = q[1] - p[1], ny = p[0] - q[0], ln = Math.hypot(nx, ny) || 1;
-      let a0 = 1e9, a1 = -1e9, b0 = 1e9, b1 = -1e9;
-      for (const v of A){ const d = (v[0]*nx + v[1]*ny)/ln; if (d < a0) a0 = d; if (d > a1) a1 = d; }
-      for (const v of B){ const d = (v[0]*nx + v[1]*ny)/ln; if (d < b0) b0 = d; if (d > b1) b1 = d; }
-      if (a1 <= b0 + .05 || b1 <= a0 + .05) return false;
-    }
+   Every pair of parts that overlap on screen gets an arc "this one first": boxes separated along an axis; else the
+   part whose front face is nearer the viewer along rays through their overlap (frontGap); else (level fronts) one
+   part wholly outside a face plane of the other; a part inside a shell before the shell; last a fixed build-order
+   tie-break. Each arc carries the screen area it decides. The arcs are then added to a depth-sorted order heaviest
+   first, skipping any that would close a cycle (orderParts). */
+function projectionAxes(poly){
+  return poly.map((p, i) => { const q = poly[(i+1) % poly.length], nx = q[1] - p[1], ny = p[0] - q[0], eps = .05*(Math.hypot(nx, ny) || 1);
+    let min = Infinity, max = -Infinity;
+    for (const v of poly){ const d = v[0]*nx + v[1]*ny; if (d < min) min = d; if (d > max) max = d; }
+    return { nx, ny, min, max, eps }; });
+}
+function polysOverlap(A, B, axesA = projectionAxes(A), axesB = projectionAxes(B)){
+  for (const [axes, other] of [[axesA, B], [axesB, A]]) for (const a of axes){
+    let min = Infinity, max = -Infinity;
+    for (const v of other){ const d = v[0]*a.nx + v[1]*a.ny; if (d < min) min = d; if (d > max) max = d; }
+    if (a.max <= min + a.eps || max <= a.min + a.eps) return false;
   }
   return true;
 }
@@ -22,36 +27,131 @@ function planeOrder(p, q){
   if (bm < -.08) return 0;
   return dot(best, CAM_V) > 0 ? -1 : 1;
 }
+/* Which of two screen-overlapping convex parts is in front? Look along the view ray: through a point of their overlap on
+   screen, every convex part is hit over an interval of depth, and the one whose front face is nearer the viewer is
+   drawn last. For two parts that do not interpenetrate this is exactly "the viewer is on that side of a plane
+   separating them", it is continuous in the view angle, and (unlike a box or centre test) it is right for long, thin,
+   wrapping parts. Rays are cast through the centre of the overlap polygon and a few points toward its corners. */
+const RAY = { t0: 0, t1: 0 };
+function rayTable(p){                       // per face plane: normal . right, . down, . toward viewer, offset
+  const pl = p.planes, m = new Float64Array(pl.length*4);
+  for (let i = 0; i < pl.length; i++){ const n = pl[i][0]; m[4*i] = dot(n, CAM_R); m[4*i+1] = dot(n, CAM_D); m[4*i+2] = dot(n, CAM_V); m[4*i+3] = pl[i][1]; }
+  return m;
+}
+function rayHit(m, a, b){                   // ray = a*right + b*down + t*toward-viewer; sets RAY.t0/t1 = depth interval inside the solid
+  let t0 = -Infinity, t1 = Infinity;
+  for (let i = 0; i < m.length; i += 4){
+    const num = m[i+3] - a*m[i] - b*m[i+1], s = m[i+2];
+    if (s > 1e-9){ const t = num/s; if (t < t1) t1 = t; } else if (s < -1e-9){ const t = num/s; if (t > t0) t0 = t; } else if (num < 0) return false;
+  }
+  if (t0 > t1 + 1e-7) return false;
+  RAY.t0 = t0; RAY.t1 = t1; return true;
+}
+function clipConvex(S, C){                  // Sutherland-Hodgman, convex S by convex C (both counter-clockwise)
+  let out = S;
+  for (let i = 0; i < C.length && out.length; i++){
+    const a = C[i], b = C[(i+1) % C.length], ex = b[0] - a[0], ey = b[1] - a[1], inp = out; out = [];
+    for (let j = 0; j < inp.length; j++){
+      const p = inp[j], q = inp[(j+1) % inp.length], sp = ex*(p[1] - a[1]) - ey*(p[0] - a[0]), sq = ex*(q[1] - a[1]) - ey*(q[0] - a[0]);
+      if (sp >= 0) out.push(p);
+      if ((sp >= 0) !== (sq >= 0)){ const t = sp/(sp - sq); out.push([p[0] + (q[0] - p[0])*t, p[1] + (q[1] - p[1])*t]); }
+    }
+  }
+  return out;
+}
+// depth by which p's front face is nearer the viewer than q's, averaged over the rays through their overlap, and the
+// smallest clearance between the two solids along those rays (negative: they interpenetrate on some ray)
+const GAP = { gap: NaN, clear: 0, area: 0 };
+function frontGap(p, q, s0){
+  GAP.gap = NaN; GAP.clear = 0; GAP.area = 0;
+  const poly = clipConvex(p.hl, q.hl);
+  if (poly.length < 3 || !p.planes || !q.planes) return NaN;
+  if (!p.rt) p.rt = rayTable(p);
+  if (!q.rt) q.rt = rayTable(q);
+  for (let k = 0; k < poly.length; k++){ const a = poly[k], b = poly[(k+1) % poly.length]; GAP.area += a[0]*b[1] - b[0]*a[1]; }
+  GAP.area = Math.abs(GAP.area)/2;
+  const m = [0, 0]; for (const v of poly){ m[0] += v[0]; m[1] += v[1]; } m[0] /= poly.length; m[1] /= poly.length;
+  const step = Math.max(1, Math.ceil(poly.length/4));
+  let sum = 0, wsum = 0, clear = Infinity;
+  for (let k = -1; k < poly.length; k += step){
+    const x = k < 0 ? m[0] : m[0] + (poly[k][0] - m[0])*.6, y = k < 0 ? m[1] : m[1] + (poly[k][1] - m[1])*.6, a = (x - s0[0])/CAM_K, b = (y - s0[1])/CAM_K;
+    if (!rayHit(p.rt, a, b)) continue; const pf = RAY.t1, pb = RAY.t0;
+    if (!rayHit(q.rt, a, b)) continue;
+    const w = k < 0 ? 2 : 1; sum += w*(pf - RAY.t1); wsum += w;
+    const c = Math.max(RAY.t0 - pf, pb - RAY.t1); if (c < clear) clear = c;
+  }
+  if (!wsum) return NaN;
+  GAP.gap = sum/wsum; GAP.clear = clear;
+  return GAP.gap;
+}
+// what the last orderParts did (read by the tests): arcs made, arcs decided only by the tie-break, arcs dropped to break a cycle
+const ORDER_STATS = { pairs: 0, tiebreak: 0, dropped: 0 };
+const ORDER_TOL = .08;                      // world units: below this the fronts are level and the other rules decide
+// pairwise decision: -1 if p goes first, 1 if q does. PAIR_W (its second result) is how much it matters: about the screen
+// area at stake, a quarter of that for parts that interpenetrate (a rod through a bracket, a thing inside a shell),
+// which are the first to give up when a cycle has to be broken.
+let PAIR_W = 0;
+function pairOrder(p, q, s0){
+  let r = sepOrder(p, q);                     // boxes apart along an axis: a plane separates them, nothing to measure
+  if (r){ PAIR_W = (Math.min(p.sb[2], q.sb[2]) - Math.max(p.sb[0], q.sb[0]))*(Math.min(p.sb[3], q.sb[3]) - Math.max(p.sb[1], q.sb[1]))*.5 + 1e-3; return r; }
+  const g = frontGap(p, q, s0);
+  PAIR_W = (GAP.clear > 0 ? 1 : .25)*GAP.area + 1e-3;
+  if (g > ORDER_TOL) return 1;
+  if (g < -ORDER_TOL) return -1;
+  r = planeOrder(p, q);
+  if (!r) r = -planeOrder(q, p);
+  if (r){ PAIR_W = .02; return r; }
+  if (p.rank !== q.rank){ PAIR_W = .01; return p.rank < q.rank ? -1 : 1; }
+  ORDER_STATS.tiebreak++; PAIR_W = .001;
+  return p.i > q.i ? 1 : -1;                  // a fixed, view-independent tie-break (build order): nothing to flicker
+}
 function orderParts(ps){
-  const n = ps.length;
-  for (const p of ps){
-    p.hl = hull(p.pts.map(q => P(q[0], q[1], q[2])));
+  const n = ps.length, s0 = P(0, 0, 0);
+  ORDER_STATS.pairs = ORDER_STATS.tiebreak = ORDER_STATS.dropped = 0;
+  for (let i = 0; i < n; i++){ const p = ps[i];
+    p.i = i; p.hl = hull(p.pts.map(q => P(q[0], q[1], q[2])));
     let a = 1e9, b = 1e9, c = -1e9, d = -1e9;
     for (const q of p.hl){ if (q[0] < a) a = q[0]; if (q[0] > c) c = q[0]; if (q[1] < b) b = q[1]; if (q[1] > d) d = q[1]; }
-    p.sb = [a, b, c, d]; p.dp = depthOf(boxMid(p.box));
+    p.sb = [a, b, c, d]; p.dp = depthOf(boxMid(p.box)); p.axes = projectionAxes(p.hl); p.rt = null;
   }
-  const adj = Array.from({ length: n }, () => []), ind = new Array(n).fill(0);
+  const EA = [], EB = [], EW = [];                // arcs: EA goes before EB, with weight EW
   const idx = [...ps.keys()].sort((i, j) => ps[i].sb[0] - ps[j].sb[0]);
   for (let ii = 0; ii < n; ii++){ const i = idx[ii], p = ps[i];
     for (let jj = ii + 1; jj < n; jj++){ const j = idx[jj], q = ps[j];
       if (q.sb[0] >= p.sb[2]) break;
       if (p.sb[3] <= q.sb[1] || q.sb[3] <= p.sb[1]) continue;
-      if (!polysOverlap(p.hl, q.hl)) continue;
-      let r = sepOrder(p, q);
-      if (!r) r = planeOrder(p, q);
-      if (!r) r = -planeOrder(q, p);
-      if (!r && p.rank !== q.rank) r = p.rank < q.rank ? -1 : 1;
-      if (!r) r = p.dp < q.dp ? -1 : 1;
-      if (r < 0){ adj[i].push(j); ind[j]++; } else { adj[j].push(i); ind[i]++; } } }
-  const ready = [], done = new Array(n).fill(false), out = [];
-  for (let i = 0; i < n; i++) if (!ind[i]) ready.push(i);
-  while (out.length < n){
-    if (!ready.length){ let best = -1; for (let i = 0; i < n; i++) if (!done[i] && (best < 0 || ind[i] < ind[best] || (ind[i] === ind[best] && ps[i].dp < ps[best].dp))) best = i; ready.push(best); }
-    let bi = 0; for (let k = 1; k < ready.length; k++) if (ps[ready[k]].dp < ps[ready[bi]].dp) bi = k;
-    const u = ready.splice(bi, 1)[0]; if (done[u]) continue; done[u] = true; out.push(u);
-    for (const v of adj[u]) if (!done[v] && --ind[v] === 0) ready.push(v);
+      if (p.seg !== undefined && p.seg === q.seg && Math.abs(i - j) === 1) continue;     // neighbouring pieces of one hose
+      if (!polysOverlap(p.hl, q.hl, p.axes, q.axes)) continue;
+      const r = pairOrder(p, q, s0); ORDER_STATS.pairs++;
+      EA.push(r < 0 ? i : j); EB.push(r < 0 ? j : i); EW.push(PAIR_W); } }
+  /* Start from the depth order and add the arcs most worth keeping first (largest area where the order is certain),
+     each only if it does not close a cycle (incremental topological order, Pearce-Kelly). A cycle of mutual occlusion
+     therefore gives up its least visible arc, the rest of the order stays as close to the plain depth order as the
+     arcs allow, and it changes smoothly as the view turns. */
+  const ne = EW.length, key = new Float64Array(ne);          // sort by weight (quantised), heaviest last; the arc number breaks ties
+  for (let e = 0; e < ne; e++) key[e] = Math.floor(Math.min(EW[e]*64, 1e9))*1048576 + e;
+  key.sort();
+  const seq = [...ps.keys()].sort((i, j) => ps[i].dp - ps[j].dp || i - j), ord = new Int32Array(n);
+  seq.forEach((u, k) => ord[u] = k);
+  const hF = new Int32Array(n).fill(-1), hB = new Int32Array(n).fill(-1), nF = new Int32Array(ne), nB = new Int32Array(ne), seen = new Uint8Array(n);
+  for (let k = ne - 1; k >= 0; k--){ const e = key[k] % 1048576, x = EA[e], y = EB[e];
+    if (ord[x] > ord[y]){                                  // against the current order: does y already lead to x?
+      const lb = ord[y], ub = ord[x], F = [y], B = [x];
+      seen[y] = 1; let cyc = false;
+      for (let t = 0; t < F.length && !cyc; t++) for (let a = hF[F[t]]; a >= 0; a = nF[a]){ const v = EB[a];
+        if (v === x){ cyc = true; break; } if (!seen[v] && ord[v] < ub){ seen[v] = 1; F.push(v); } }
+      if (!cyc){ seen[x] = 1;
+        for (let t = 0; t < B.length; t++) for (let a = hB[B[t]]; a >= 0; a = nB[a]){ const v = EA[a]; if (!seen[v] && ord[v] > lb){ seen[v] = 1; B.push(v); } } }
+      for (const u of F) seen[u] = 0; for (const u of B) seen[u] = 0;
+      if (cyc){ ORDER_STATS.dropped++; continue; }
+      F.sort((a, b) => ord[a] - ord[b]); B.sort((a, b) => ord[a] - ord[b]);
+      const L = B.concat(F), slots = L.map(u => ord[u]).sort((a, b) => a - b);
+      L.forEach((u, t) => { ord[u] = slots[t]; seq[slots[t]] = u; });
+    }
+    nF[e] = hF[x]; hF[x] = e; nB[e] = hB[y]; hB[y] = e;
   }
-  return out.map(i => ps[i]);
+  const out = seq.map(i => ps[i]);
+  return out;
 }
 
 /* ================= labels: anchors per part number (local point in a frame, moved like the part) ================= */
@@ -145,7 +245,7 @@ function scene(st, m){
   const Rr = Math.hypot((bx[1][0] - bx[0][0])/2, (bx[1][1] - bx[0][1])/2), Hh = bx[1][2] - Math.min(0, bx[0][2]);
   const pc = Math.cos(PITCH*Math.PI/180), ps = Math.sin(PITCH*Math.PI/180);
   const Wp = 2*Rr*CAM_K*.97, Hp = CAM_K*(pc*Hh + 2*Rr*ps*.85);
-  const showL = st.sel > 0 || st.busy || !document.documentElement.classList.contains('nolabels');
+  const showL = st.sel > 0 || st.busy || st.auto || !document.documentElement.classList.contains('nolabels');
   const zt = Math.max(.5, Math.min(2.2, Math.min((showL ? .64 : .9)*vb.width/Wp, .84*vb.height/Hp)));
   st.zs = st.zs ? st.zs + (zt - st.zs)*.2 : zt;
   if (Math.abs(st.zs - zt) > .002) st.zoomMoving = true; else { st.zs = zt; st.zoomMoving = false; }
@@ -183,10 +283,10 @@ function scene(st, m){
     title = { k: st.sel, text: SYSN[st.sel], X: ws.reduce((a, q) => a + q[0], 0)/ws.length, Y: Math.min(...ws.map(q => q[1])) - 34*INK0 };
   } else if (st.busy || st.auto){
     for (const n of [14, 15, 16, 24, 9, 10, 12, 18, 20, 21]) items.push({ n, text: PNAME[n], w: lblPoint(n), on: act.has(n), always: true });
-  } else {
+  } else if (!document.documentElement.classList.contains('nolabels')) {
     for (let n = 1; n <= 25; n++) items.push({ n, text: PNAME[n], w: lblPoint(n), on: false });
   }
-  out += labelLayer(st, items, title, Zp, INK0);
+  if (items.length || title) out += labelLayer(st, items, title, Zp, INK0);
   return out;
 }
 // refuse pushed out on the ground behind the open tailgate (a mound), and the stream falling into it

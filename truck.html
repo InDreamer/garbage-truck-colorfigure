@@ -43,17 +43,19 @@ const camBasis = (yaw, pitch) => { const t = yaw*Math.PI/180, p = pitch*Math.PI/
 const CAM_B0 = camBasis(YAW0, PITCH0);
 // CAM_LIM: how far (deg) the camera may turn either side of the front view; null = all the way round (set per figure)
 let CAM_LIM = null;
-function setCam(yaw, pitch){ YAW = CAM_LIM == null ? yaw : Math.max(YAW0 - CAM_LIM, Math.min(YAW0 + CAM_LIM, yaw));
+function setCam(yaw, pitch){ if (!Number.isFinite(yaw)) yaw = YAW0; if (!Number.isFinite(pitch)) pitch = PITCH0;
+  YAW = CAM_LIM == null ? yaw : Math.max(YAW0 - CAM_LIM, Math.min(YAW0 + CAM_LIM, yaw));
   PITCH = CAM_LIM == null ? Math.max(6, Math.min(78, pitch)) : Math.max(15, Math.min(62, pitch)); const b = camBasis(YAW, PITCH); CAM_R = b.R; CAM_U = b.U; CAM_V = b.V; CAM_D = CAM_U.map(v => -v); }
 setCam(YAW0, PITCH0);
 const camDot = (a,b) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
-const rotV = n => { const r = camDot(n,CAM_R), u = camDot(n,CAM_U), v = camDot(n,CAM_V); return [0,1,2].map(i => CAM_B0.R[i]*r + CAM_B0.U[i]*u + CAM_B0.V[i]*v); };
+const rotV = n => { const r = camDot(n,CAM_R), u = camDot(n,CAM_U), v = camDot(n,CAM_V);
+  return [CAM_B0.R[0]*r + CAM_B0.U[0]*u + CAM_B0.V[0]*v, CAM_B0.R[1]*r + CAM_B0.U[1]*u + CAM_B0.V[1]*v, CAM_B0.R[2]*r + CAM_B0.U[2]*u + CAM_B0.V[2]*v]; };
 // the light's ground direction turns with the viewer's yaw only (shadows always fall toward the lower left of the screen)
 const yawTurn = ([x,y]) => { const t = (YAW - YAW0)*Math.PI/180, c = Math.cos(t), s = Math.sin(t); return [x*c - y*s, x*s + y*c]; };
 const rotXY = (x,y) => [x, y];                                                // kept for old callers
 const P0 = (x,y,z) => [(x-y)*C + OX, (x+y)*S - z + OY];                       // raw iso
-const P  = (x,y,z) => { const q = [x-RC[0], y-RC[1], z-RCZ];
-  return [CAM_K*camDot(q,CAM_R) + (RC[0]-RC[1])*C + OX, CAM_K*camDot(q,CAM_D) + (RC[0]+RC[1])*S - RCZ + OY]; };
+const P  = (x,y,z) => { const dx = x-RC[0], dy = y-RC[1], dz = z-RCZ;
+  return [CAM_K*(dx*CAM_R[0] + dy*CAM_R[1] + dz*CAM_R[2]) + (RC[0]-RC[1])*C + OX, CAM_K*(dx*CAM_D[0] + dy*CAM_D[1] + dz*CAM_D[2]) + (RC[0]+RC[1])*S - RCZ + OY]; };
 const Dv = (x,y,z) => [CAM_K*camDot([x,y,z],CAM_R), CAM_K*camDot([x,y,z],CAM_D)];
 // distance toward the viewer: draw parts with smaller depth first
 const depthOf = p => camDot(p, CAM_V);
@@ -88,7 +90,7 @@ const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]], dot=(a,b)=>a[0]*b[0]+a[1]*b[1]
 const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
 const norm=a=>{ const l=Math.hypot(...a)||1; return a.map(v=>v/l); };
 const avg=ps=>ps.reduce((s,p)=>[s[0]+p[0]/ps.length,s[1]+p[1]/ps.length,s[2]+p[2]/ps.length],[0,0,0]);
-const vis = n => { const r = rotV(n); return r[0]+r[1]+r[2] > 1e-6; };   // viewer looks from (+1,+1,+1) after the turn
+const vis = n => camDot(n,CAM_V) > 1e-6/Math.sqrt(3);
 const facing = vis;                                                       // readable alias: is this face toward the viewer?
 const SHADOW_K = 0.85, AZ_MIN = 20, AZ_MAX = 160;
 // cast shadows are drawn shorter than the shading light implies (0.45 × height instead of 0.85 ×): long shadows of tall
@@ -105,7 +107,9 @@ const step3 = (d, hi, lo, m) => { const ss = (a, b, x) => { const k = Math.min(1
   return a >= 1 ? m.l : b <= 0 ? m.d : a > 0 ? mix(m.m, m.l, a) : b < 1 ? mix(m.d, m.m, b) : m.m; };
 const tone  = (n,m) => step3(dot(rotV(n),L),   -.15, -.45, m);   // exterior, follows the sun
 const toneI = (n,m) => step3(dot(rotV(n),LIN),  .6,   .05, m);   // interior / props
-const mix = (a,b,t) => '#' + [1,3,5].map(i => Math.round(parseInt(a.substr(i,2),16)*(1-t) + parseInt(b.substr(i,2),16)*t).toString(16).padStart(2,'0')).join('');
+const mix = (a,b,t) => { const full = c => c.length === 4 ? '#' + [...c.slice(1)].map(x => x+x).join('') : c;
+  a = full(a); b = full(b); t = Math.max(0, Math.min(1, t));
+  return '#' + [1,3,5].map(i => Math.round(parseInt(a.substr(i,2),16)*(1-t) + parseInt(b.substr(i,2),16)*t).toString(16).padStart(2,'0')).join(''); };
 const matOf = hex => ({ l:hex, m:mix(hex,'#000000',.16), d:mix(hex,'#000000',.42) });
 const ease = t => t<.5 ? 2*t*t : 1-Math.pow(-2*t+2,2)/2;
 
@@ -113,7 +117,7 @@ const ease = t => t<.5 ? 2*t*t : 1-Math.pow(-2*t+2,2)/2;
 const ink   = (d,w=1.0) => `<path d="${d}" fill="none" stroke="${INK}" stroke-width="${w}" stroke-linejoin="round" stroke-linecap="round"/>`;
 const fill  = (d,c,extra='') => `<path d="${d}" fill="${c}" ${extra}/>`;
 const face  = (d,c) => `<path d="${d}" fill="${c}" stroke="${c}" stroke-width=".7" stroke-linejoin="round"/>`;
-const shape = (pts,c,w=.9) => fill(pd(pts),c) + (w ? ink(pd(pts),w) : '');
+const shape = (pts,c,w=.9) => `<path d="${pd(pts)}" fill="${c}"${w ? ` stroke="${INK}" stroke-width="${w}" stroke-linejoin="round" stroke-linecap="round"` : ''}/>`;
 const line  = (pts,w=.9) => ink(pd(pts,false),w);
 // Loft between two rings of equal length (closed). colour(n) picks each strip's fill; flip = seen from inside.
 function loft(A, B, colour, flip=false){
@@ -235,7 +239,8 @@ const CORE_CSS = `
   header{width:100%;max-width:760px;display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
   header h1{font-size:13px;font-weight:600;margin:0;letter-spacing:.02em} header span{color:var(--muted)}
   #fig{width:100%;max-width:760px;height:auto;display:block;margin:4px 0 8px;user-select:none;overflow:visible}
-  #fig{cursor:grab;touch-action:pan-y} #fig.drag{cursor:grabbing} #fig [data-act]{cursor:pointer}
+  #fig{cursor:grab;touch-action:none} #fig.drag{cursor:grabbing} #fig [data-act]{cursor:pointer}
+  #fig.moving #art{filter:none}
   #readout, .idea{display:none}   /* status line + big idea are off: the buttons and motion tell the story */
   .idea{width:100%;max-width:760px;margin:-6px 0 16px;font-size:12.5px;line-height:1.5;text-align:center;color:var(--ink)}
   .idea strong{letter-spacing:.12em;text-transform:uppercase;font-size:11px;margin-right:8px}
@@ -268,9 +273,13 @@ const CORE_CSS = `
   .chip{white-space:nowrap;font:inherit;font-size:11.5px;font-weight:700;color:var(--ink);background:var(--paper);border:1.5px solid var(--ink);border-radius:8px;padding:4px 8px;cursor:pointer;box-shadow:2px 2px 0 var(--ink)}
   .chip:hover{background:var(--accent,#f4b829);transform:translate(-1px,-1px)}
   .chip.current{background:var(--ink);color:var(--paper)} .chip.current:hover{background:var(--ink);transform:none}
+  .dot{display:inline-block;width:9px;height:9px;border-radius:50%;border:1.2px solid var(--ink);margin-right:6px;vertical-align:-1px;background:#ccc}
+  .chip.current .dot{border-color:var(--paper)}
   .chip.off{opacity:.45} .chip.off:hover{transform:none;background:var(--paper)}
+  .chiph{flex:0 0 100%;font-size:10.5px;letter-spacing:.1em;color:var(--muted);margin:2px 0 -2px} .chiph:not(:first-child){margin-top:4px}
+  .chips .pnl{flex:0 0 100%;min-width:0}
   
-  @media (max-width:560px){body{padding:14px 12px 24px}header span,.actions .cap{display:none}.actions{flex-direction:row;flex-wrap:wrap;gap:6px}.act{font-size:12px;padding:4px 11px}.stats{position:static;flex-direction:row;justify-content:flex-end;gap:18px;margin-bottom:4px}.actions{position:static;max-width:none;margin:6px 0 4px}.chips{left:0;top:calc(100% + 8px)}}
+  @media (max-width:560px){body{padding:14px 12px 24px}header span,.actions .cap{display:none}.actions{flex-direction:row;flex-wrap:wrap;gap:6px}.act{font-size:12px;padding:4px 11px}.stats{position:static;flex-direction:row;justify-content:flex-end;gap:18px;margin-bottom:4px}.actions{position:relative;max-width:none;margin:6px 0 4px}.stepwrap{position:static}.chips{left:0;right:0;width:auto;max-width:none;top:calc(100% + 8px)}}
   .controls{width:100%;max-width:760px;display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px 28px;border-top:1px solid var(--rule);padding-top:16px}
   .ctl{display:flex;flex-direction:column;gap:6px}
   .ctl label{color:var(--muted);font-size:11px;letter-spacing:.08em;text-transform:uppercase}
@@ -299,12 +308,17 @@ const filterFor = k => `<filter id="hand" x="-3%" y="-3%" width="106%" height="1
      scene: (st, m) => svgString,  // m = current palette {l,m,d}
      readout: st => 'text',        // status line under the figure
      buttons: [{label, onClick(st, ui)}      // listed in the order the user should do them
-               | {label, choices: st => [{label, onClick(st,ui), current?, disabled?, why?}]}],   // opens a picker
+               | {label, swatch?: st => colour, choices?: st => [{label, onClick(st,ui), current?, disabled?, why?} | {heading}],   // opens a picker
+                  panel?: (st, ui, close) => HTMLElement}],   // ...and/or a free-form panel under the chips
      stats: st => [{label, value, small?}],   // optional: big numbers top-right (credit, change, score)
      credit: false,                // optional: hide the small "Made with Colorfigures" link
      acts: { name(st, el, ui){} },  // clicks on act(name, …) groups; el has dataset
      params(st, q){}               // optional: read URLSearchParams for screenshot states
    })  -> ui = { st, render, animate(stepFn), flash(text,ms) }
+   {heading:'text'} in choices = a small non-clickable section label that starts a new group of chips.
+   panel(st, ui, close) is called each time the picker opens and its element is shown under the chips (a colour picker, a slider…).
+   Clicks and presses inside it do not close the picker (it closes when the user clicks elsewhere or calls close()); the panel updates
+   itself while the user works, the chips are not redrawn. A button with a panel may leave choices out.
    animate(step): calls step(dt seconds) every frame and re-renders until step returns false. */
 addEventListener('error', e => { document.documentElement.dataset.errors = (document.documentElement.dataset.errors || '') + ' ' + e.message + ';'; });
 /* The hand-drawn filter's noise never changes, but browsers recompute every feTurbulence each time the drawing changes
@@ -397,8 +411,8 @@ function mountFigure(cfg){
   bakeNoise(svg);
 
   const art = document.getElementById('art'), readout = document.getElementById('readout');
-  const ui = { st };
-  ui.render = () => { _clipN = 0; document.documentElement.style.setProperty('--accent', PALS[st.pal].l); art.innerHTML = inkScale(cfg.scene(st, PALS[st.pal])); if (!ui._flash) readout.textContent = cfg.readout ? cfg.readout(st) : ''; if (ui.drawStats) ui.drawStats(); };
+  const ui = { st }, syncBtn = [];      // syncBtn: per-button updaters (a colour dot on a button follows the figure's state)
+  ui.render = () => { _clipN = 0; document.documentElement.style.setProperty('--accent', PALS[st.pal].l); art.innerHTML = inkScale(cfg.scene(st, PALS[st.pal])); if (!ui._flash) readout.textContent = cfg.readout ? cfg.readout(st) : ''; if (ui.drawStats) ui.drawStats(); for (const fn of syncBtn) fn(); };
   // big numbers in the top-right corner (credit, change, score…); a value that changes gets a little bump
   const statsEl = document.getElementById('stats'), prevStats = {};
   ui.drawStats = () => { if (!statsEl) return;
@@ -409,42 +423,46 @@ function mountFigure(cfg){
   const toast = document.getElementById('toast');
   ui.flash = (text, ms=1600) => { ui._flash = true; readout.textContent = text; toast.textContent = text;
     toast.style.top = ((document.getElementById('btns') ? document.getElementById('btns').offsetTop + document.getElementById('btns').offsetHeight : 0) + 8) + 'px'; toast.classList.add('show');
-    clearTimeout(flashT); flashT = setTimeout(() => { ui._flash = false; toast.classList.remove('show'); ui.render(); }, ms); };
+    clearTimeout(flashT); flashT = setTimeout(() => { ui._flash = false; toast.classList.remove('show'); ui.invalidate(); }, ms); };
   // One frame driver for every running animation: each frame runs all the steps, then draws once (two animations at
   // the same time no longer draw twice). It follows the screen's frames, with a timer fallback for when frames don't
   // come (headless shots, a hidden tab). ui.invalidate() asks for one redraw on the next frame (used while dragging).
-  const steps = new Set(); let driving = false, lastT = 0, fbT = 0;
-  const frame = () => { if (!driving) return; driving = false; clearTimeout(fbT);
+  const steps = new Set(); let driving = false, lastT = 0, fbT = 0, raf = 0, generation = 0, drag = null;
+  const motion = () => svg.classList.toggle('moving', steps.size > 0 || !!(drag && drag.moved));
+  const frame = id => { if (!driving || id !== generation) return; driving = false; cancelAnimationFrame(raf); clearTimeout(fbT);
     const now = performance.now(), dt = Math.max(0, Math.min(.05, (now - lastT) / 1000)); lastT = now;
     for (const s of [...steps]) if (s(dt) === false) steps.delete(s);
-    ui.render(); if (steps.size) drive(); };
-  const drive = () => { if (driving) return; driving = true; requestAnimationFrame(frame); fbT = setTimeout(frame, 60); };
-  ui.animate = step => { if (!steps.size && !driving) lastT = performance.now(); steps.add(step); drive(); };
+    motion(); ui.render(); if (steps.size) drive(); };
+  const drive = () => { if (driving) return; driving = true; const id = ++generation;
+    raf = requestAnimationFrame(() => frame(id)); fbT = setTimeout(() => frame(id), 60); };
+  ui.animate = step => { if (!steps.size && !driving) lastT = performance.now(); steps.add(step); motion(); drive(); };
   ui.invalidate = () => drive();
 
   // clickable parts react on press, not on click: while something animates, the scene is redrawn every frame, so the
   // element under the pointer is replaced between press and release and a 'click' would never fire
   svg.addEventListener('pointerdown', e => { if (e.button) return; const a = e.target.closest('[data-act]'); if (!a || !cfg.acts || !cfg.acts[a.dataset.act]) return;
-    e.preventDefault(); cfg.acts[a.dataset.act](st, a, ui); ui.render(); });
+    e.preventDefault(); cfg.acts[a.dataset.act](st, a, ui); ui.invalidate(); });
   // orbit: drag anywhere that is not a clickable part (the machine turns the way the finger moves); arrow keys nudge; double-click eases back to the front view
-  let drag = null, spin = false, camAnim = 0;
-  const camTo = (y, p, ms=700) => { const y0 = YAW, p0 = PITCH, dy = ((y - y0 + 540) % 360) - 180, id = ++camAnim; let t = 0;
+  let spin = false, camAnim = 0, spinGen = 0;
+  const camTo = (y, p, ms=700) => { const y0 = YAW, p0 = PITCH, dy = ((y - y0 + 180) % 360 + 360) % 360 - 180, id = ++camAnim; let t = 0;
     ui.animate(dt => { if (id !== camAnim) return false; t += dt*1000; const k = Math.min(1, t / ms), e = ease(k); setCam(y0 + dy*e, p0 + (p - p0)*e); return k < 1; }); };
   ui.camTo = camTo;
-  svg.addEventListener('pointerdown', e => { if (e.button || e.target.closest('[data-act]')) return;
-    camAnim++; drag = { x:e.clientX, y:e.clientY, yaw:YAW, pitch:PITCH }; svg.classList.add("drag"); try { svg.setPointerCapture(e.pointerId); } catch {} });
-  svg.addEventListener('pointermove', e => { if (!drag) return; const k = 300 / svg.getBoundingClientRect().width;
+  svg.addEventListener('pointerdown', e => { if (e.button || e.isPrimary === false || drag || e.target.closest('[data-act]')) return;
+    camAnim++; drag = { id:e.pointerId, x:e.clientX, y:e.clientY, lastX:e.clientX, lastY:e.clientY, distance:0, moved:false, yaw:YAW, pitch:PITCH }; svg.classList.add("drag"); try { svg.setPointerCapture(e.pointerId); } catch {} });
+  svg.addEventListener('pointermove', e => { if (!drag || e.pointerId !== drag.id) return;
+    drag.distance += Math.hypot(e.clientX - drag.lastX, e.clientY - drag.lastY); drag.lastX = e.clientX; drag.lastY = e.clientY;
+    if (drag.distance <= 5 && !drag.moved) return; drag.moved = true; motion(); const k = 300 / svg.getBoundingClientRect().width;
     setCam(drag.yaw + (e.clientX - drag.x)*.55*k, drag.pitch + (e.clientY - drag.y)*.35*k); ui.invalidate(); });
-  const endDrag = () => { drag = null; svg.classList.remove('drag'); };
-  svg.addEventListener('pointerup', endDrag); svg.addEventListener('pointercancel', endDrag);
+  const endDrag = e => { if (!drag || e.pointerId !== drag.id) return; drag = null; svg.classList.remove('drag'); motion(); };
+  svg.addEventListener('pointerup', endDrag); svg.addEventListener('pointercancel', endDrag); svg.addEventListener('lostpointercapture', endDrag);
   svg.addEventListener('dblclick', e => { if (!e.target.closest('[data-act]')) camTo(YAW0, PITCH0); });
   addEventListener('keydown', e => { const k = { ArrowLeft:[-15,0], ArrowRight:[15,0], ArrowUp:[0,8], ArrowDown:[0,-8] }[e.key];
     if (!k || window.GAME_KEYS || /input|textarea/i.test(e.target.tagName)) return; e.preventDefault(); camTo(YAW + k[0], PITCH + k[1], 260); });   // a game figure keeps the arrows for play
-  document.getElementById('vreset').onclick = () => { spin = false; vsp.setAttribute('aria-pressed', false); camTo(YAW0, PITCH0); };
+  document.getElementById('vreset').onclick = () => { spin = false; spinGen++; vsp.setAttribute('aria-pressed', false); camTo(YAW0, PITCH0); };
   const vsp = document.getElementById('vspin');
-  vsp.onclick = () => { spin = !spin; vsp.setAttribute('aria-pressed', spin); camAnim++;
+  vsp.onclick = () => { spin = !spin; vsp.setAttribute('aria-pressed', spin); camAnim++; const id = ++spinGen;
     let dir = 1;   // with a turning limit, the turntable swings back and forth inside it
-    if (spin) ui.animate(dt => { if (!spin) return false; if (!drag){ let y = YAW + dir*dt*18;
+    if (spin) ui.animate(dt => { if (!spin || id !== spinGen) return false; if (!drag){ let y = YAW + dir*dt*18;
       if (CAM_LIM != null && Math.abs(y - YAW0) >= CAM_LIM - .5){ dir = -dir; y = YAW + dir*dt*18; } setCam(y, PITCH); } return true; }); };
   if (q.has('yaw') || q.has('pitch')) setCam(+(q.get('yaw') ?? YAW0), +(q.get('pitch') ?? PITCH0));
   const btns = document.getElementById('btns');
@@ -452,22 +470,30 @@ function mountFigure(cfg){
   if (btns) cfg.buttons.forEach((b, i) => {
     const wrap = document.createElement('div'); wrap.className = 'stepwrap';
     const el = document.createElement('button'); el.className = 'act';
-    el.innerHTML = `${b.label}${b.choices ? '<span class="car">▾</span>' : ''}`;
+    el.innerHTML = `${b.swatch ? '<i class="dot"></i>' : ''}${b.label}${b.choices || b.panel ? '<span class="car">▾</span>' : ''}`;
+    if (b.swatch){ const dot = el.querySelector('.dot'), paint = () => { dot.style.background = b.swatch(st); }; paint(); syncBtn.push(paint); }
     wrap.appendChild(el); btns.appendChild(wrap); stepEls.push(el);
-    if (!b.choices){ el.onclick = () => { closeChips(); b.onClick(st, ui); ui.render(); }; return; }
+    if (!b.choices && !b.panel){ el.onclick = () => { closeChips(); b.onClick(st, ui); ui.invalidate(); }; return; }
     const chips = document.createElement('div'); chips.className = 'chips'; wrap.appendChild(chips);
     el.onclick = e => { e.stopPropagation(); const open = !wrap.classList.contains('open'); closeChips();
       if (!open) return;
       chips.innerHTML = '';
       // every choice stays clickable, so nothing silently ignores a press:
+      //   swatch:'#rrggbb' = a colour dot before the label (a button may also carry swatch: st => colour)
       //   current:true  = the one in use (shown selected); a press just says so
       //   disabled:true = not possible right now (shown faded); a press says why (c.why, or a generic note)
-      for (const c of b.choices(st)){ const ch = document.createElement('button'); ch.className = 'chip' + (c.current ? ' current' : c.disabled ? ' off' : ''); ch.textContent = c.label;
+      //   heading:'text' = a section label, not a button
+      for (const c of b.choices ? b.choices(st) : []){
+        if (c.heading){ const h = document.createElement('div'); h.className = 'chiph'; h.textContent = c.heading; chips.appendChild(h); continue; }
+        const ch = document.createElement('button'); ch.className = 'chip' + (c.current ? ' current' : c.disabled ? ' off' : '');
+        if (c.swatch){ const dot = document.createElement('i'); dot.className = 'dot'; dot.style.background = c.swatch; ch.appendChild(dot); }   // swatch: a colour dot before the label
+        ch.appendChild(document.createTextNode(c.label));
         if (c.current) ch.setAttribute('aria-pressed', 'true');
         ch.onclick = ev => { ev.stopPropagation(); closeChips();
           if (c.current) return ui.flash(`${c.label} — already set`);
           if (c.disabled) return ui.flash(c.why || `${c.label} isn't possible right now`);
-          c.onClick(st, ui); ui.render(); }; chips.appendChild(ch); }
+          c.onClick(st, ui); ui.invalidate(); }; chips.appendChild(ch); }
+      if (b.panel){ const pn = b.panel(st, ui, closeChips); pn.classList.add('pnl'); for (const t of ['pointerdown', 'click']) pn.addEventListener(t, ev => ev.stopPropagation()); chips.appendChild(pn); }
       wrap.classList.add('open'); };
   });
   function closeChips(){ document.querySelectorAll('.stepwrap.open').forEach(w => w.classList.remove('open')); }
@@ -477,7 +503,7 @@ function mountFigure(cfg){
   const pals = document.getElementById('pals');
   for (const [k,p] of Object.entries(PALS)){
     const b = document.createElement('button'); b.className='sw'; b.title=k; b.style.background=p.l; b.setAttribute('aria-pressed', k===st.pal);
-    b.onclick = () => { st.pal=k; [...pals.children].forEach(c=>c.setAttribute('aria-pressed', c===b)); ui.render(); };
+    b.onclick = () => { st.pal=k; [...pals.children].forEach(c=>c.setAttribute('aria-pressed', c===b)); ui.invalidate(); };
     pals.appendChild(b);
   }
   // labels: the switch appears when the figure draws any tag(); ?labels=0 starts with them hidden
@@ -654,7 +680,7 @@ function mountKeypad(spec){
    - Power: the engine drives the gearbox; a PTO (取力器) on the gearbox side turns a gear pump. The pump draws oil from
      the tank on the frame rail and sends it along the frame to the multi-way valve (控制阀组) on the tailgate side;
      the valve sends it to one pair of cylinders at a time and the return oil flows back to the tank.
-   - Bin lifter (挂桶式上料机构), bolted to the tailgate below the loading sill: the worker rolls a 240 L bin in, its lip
+   - Bin lifter (挂桶式上料机构), bolted to the tailgate below the loading sill: the worker rolls a 100-1100 L bin in, its lip
      drops onto the comb and the clamp closes; the lift cylinders raise the carriage on the arms; the tip cylinders turn
      the arms about the pivot shaft over the sill, the lid falls open and the refuse drops into the hopper (进料口).
    - Packer in the tailgate (填装器): a slide plate (滑板) runs in two inclined guides, driven by two long slide
@@ -678,7 +704,8 @@ function mountKeypad(spec){
               opening . mudguards + flaps on the body underside . reflective stripes, lamps
    3 LIFTER   2 mount plates bolted to the tailgate under the sill + pivot shaft . 2 arms on the shaft . carriage with
               comb and clamp sliding on the arms . 2 lift cylinders (arm foot to carriage) . 2 tip cylinders (mount
-              plate to the crank on the shaft) . green 240 L bin on its wheels
+              plate to the crank on the shaft) . a bin (5 styles: wheelie, 4-wheel cart, drum, dome, pedal; 100-1100 L;
+              four waste-sorting colours; src/e_bins.js)
    4 HYDRAULIC gear pump on the PTO . oil tank on brackets on the left rail (breather, sight glass, return filter) .
               valve block with levers on the tailgate's left side . hoses pump -> valve -> every cylinder pair, return
               -> tank, clipped along the rails, under the body floor and over the tailgate hinge
@@ -699,7 +726,8 @@ const RED  = { l:'#f0614f', m:'#cf4131', d:'#88251a' };
 const ENG  = { l:'#5c6066', m:'#46494e', d:'#2d2f33' };
 const ALU  = { l:'#e9ecec', m:'#c3c9cb', d:'#8b9497' };
 const RUB  = { l:'#3d3d40', m:'#2a2a2c', d:'#161617' };
-const AMB = '#f6b73c', GLASS = '#bfe0ea', RFL = '#e8463a';
+const AMB = '#f6b73c', GLASS = '#bfe0ea';
+let RFL = '#e8463a';     // reflective red: a skin (src/g_skin.js) may repaint it, like the CABW / GRN / GRND / ORG palettes above
 const SYSC = ['', '#3b7be0', '#45a33a', '#ef8a1c', '#5a50d4', '#e0463a'];
 const SYSN = ['', '驾驶室与底盘', '垃圾箱', '上料机构', '液压系统', '其他部件'];
 const PNAME = ['', '驾驶室', '发动机', '变速箱', '传动轴', '前后桥', '车架', '车轮/轮胎', '箱体', '压缩装置', '推板', '侧板', '后门', '密封条',
@@ -731,7 +759,8 @@ const rotN = (n, a) => { const s2 = Math.sin(a), c2 = Math.cos(a); return [n[0]*
    ch   frame rails and all that hangs on them        cab   the cab
    body subframe, box, ejector                        gate  tailgate (turns on the top hinges)
    lift lifter mount (on the tailgate)                arm   the tipping arms (turn on the pivot shaft)
-   carr carriage + comb (slides up the arms)          bin   the green bin (hooked: rides the carriage)          */
+   carr carriage + comb (slides up the arms)          bin   the bin (hooked: rides the carriage)
+   olb  the bin just swapped out (slides away; only while a swap shows)                                                  */
 const FT = {}, FN = {}, FT0 = {};
 function makeFrames(st, e, T, N){
   const ga = -st.gate*68*Math.PI/180, ta = -st.tip*135*Math.PI/180, lh = st.lift*7;
@@ -743,9 +772,13 @@ function makeFrames(st, e, T, N){
   T.lift = p => vadd(T.gate(p), liftO); N.lift = N.gate;
   T.arm = p => T.lift(rotXZ(p, PIV, ta)); N.arm = n => rotN(rotN(n, ta), ga);
   T.carr = p => T.arm([p[0], p[1], p[2] + lh]); N.carr = N.arm;
-  const bx = -8*(1 - st.hook);
-  T.bin = p => st.hook >= 1 ? T.carr(p) : T.lift([p[0] + bx, p[1], p[2]]);
-  N.bin = n => st.hook >= 1 ? N.carr(n) : N.lift(n);
+  // the bin hangs by its lifting lip: a bin whose lip sits lower than the comb (120 L) is raised by bin.dz while it hooks on
+  const bx = -8*(1 - st.hook), dz = binSpec(st).dz;
+  // a swap (st.swapT 1 -> 0, only a picture: the state already holds the new bin): the new bin slides in from behind, the old one (frame 'olb') slides off sideways
+  const sw = st.swapT > 0 ? st.swapT : 0, ou = 1 - sw;
+  T.bin = p => st.hook >= 1 ? T.carr([p[0], p[1], p[2] + dz]) : vadd(vadd([p[0] + bx - 20*sw*sw*(1 - st.hook), p[1], p[2] + dz*st.hook], bodyO), liftO);
+  N.bin = n => st.hook >= 1 ? N.carr(n) : n;
+  T.olb = p => vadd(vadd([p[0] - 8, p[1] + 46*ou*ou, p[2]], bodyO), liftO); N.olb = n => n;
 }
 // FT: where every frame is now; FT0: the same with nothing taken apart (the hydraulic system, taken apart, keeps its
 // hoses in their assembled shape; left in place, its pieces follow whatever they are fixed to)
@@ -819,36 +852,41 @@ function gPr(prof, axis, c0, c1, m, o = {}){
 }
 // cylinder / rod between two local points (radius r, o.r1 at b)
 function gR(a, b, r, m, w = .7, o = {}){
-  const A = o.world ? a : wpt(a), Bp = o.world ? b : wpt(b), r1 = o.r1 ?? r, d = norm(sub(Bp, A)), u = norm(cross(d, Math.abs(d[2]) < .9 ? [0,0,1] : [1,0,0])), v = cross(d, u), pts = [];
-  for (const [e, rr] of [[A, r], [Bp, r1]]) for (let i = 0; i < 8; i++){ const t = i/8*2*Math.PI; pts.push([0,1,2].map(k => e[k] + rr*(Math.cos(t)*u[k] + Math.sin(t)*v[k]))); }
-  // planes from the circumscribed octagon, so the true round part is always inside them
-  const kc = 1/Math.cos(Math.PI/8), oct = pts.map((q, i) => { const e = i < 8 ? A : Bp; return [0,1,2].map(k => e[k] + (q[k] - e[k])*kc); });
-  return push(rod(A, Bp, r, m, o.sh || toneI, w, r1, o.sides || 14) + (o.deco ? o.deco() : ''), pts, { ...o, planes: planesOf(oct.slice(0, 8), oct.slice(8)) });
+  const A = o.world ? a : wpt(a), Bp = o.world ? b : wpt(b);
+  if (Math.hypot(...sub(Bp, A)) < 1e-9) return null;
+  const r1 = o.r1 ?? r, sides = o.sides || 14, d = norm(sub(Bp, A)), u = norm(cross(d, Math.abs(d[2]) < .9 ? [0,0,1] : [1,0,0])), v = cross(d, u), pts = [];
+  for (const [e, rr] of [[A, r], [Bp, r1]]) for (let i = 0; i < sides; i++){ const t = i/sides*2*Math.PI, c = Math.cos(t)*rr, s = Math.sin(t)*rr; pts.push([0,1,2].map(k => e[k] + u[k]*c + v[k]*s)); }
+  return push(rod(A, Bp, r, m, o.sh || toneI, w, r1, sides) + (o.deco ? o.deco() : ''), pts, { ...o, planes: planesOf(pts.slice(0, sides), pts.slice(sides)) });
 }
 // hydraulic cylinder: barrel from a toward b (length bl), chromed rod for the rest
 function gCyl(a, b, rb, bl, m, o = {}){
   if (!o.world){ a = wpt(a); b = wpt(b); }
-  const L = Math.hypot(...sub(b, a)), d = sub(b, a).map(v => v/L), bl2 = Math.min(bl, L - .6), e = vadd(a, vsc(d, bl2)), ow = { ...o, world: true };
-  const p1 = gR(a, e, rb, m, .8, ow), p2 = gR(vadd(e, vsc(d, -.4)), b, rb*.45, ALU, .6, ow);
-  return [p1, p2];
+  const L = Math.hypot(...sub(b, a)); if (L < 1e-9) return [];
+  const d = sub(b, a).map(v => v/L), bl2 = Math.max(0, Math.min(bl, L - .6)), e = vadd(a, vsc(d, bl2)), ow = { ...o, world: true };
+  const p1 = gR(a, e, rb, m, .8, ow), p2 = gR(vadd(a, vsc(d, Math.max(0, bl2 - .4))), b, rb*.45, ALU, .6, ow);
+  return [p1, p2].filter(Boolean);
 }
 // hose along points (a point may be {fr, p} to sit in another frame), cut into pieces so it sorts with solids;
 // while oil flows a bright dash runs along it (dir -1: the other way)
 function gHose(pts, flow, dir = 1, wd = .55){
   const W = pts.map(p => p.fr ? wAt(p.fr, p.p) : wpt(p));
   let acc = 0;
+  const hoseId = PARTS.length;                 // pieces of one hose share an id (and are never ordered against their neighbour)
   for (let i = 0; i < W.length - 1; i++){
     const a = W[i], b = W[i+1], d2 = pd([a, b], false), ln = Math.hypot(...sub(b, a));
+    if (ln < 1e-6) continue;
     let s = `<path d="${d2}" fill="none" stroke="${INK}" style="stroke-width:${f(wd*2 + .45)}" stroke-linecap="round"/><path d="${d2}" fill="none" stroke="#2f3a5c" style="stroke-width:${f(wd*2)}" stroke-linecap="round"/>`;
     if (flow > 0) s += `<path d="${d2}" fill="none" stroke="#86c8ff" style="stroke-width:${f(wd*1.1)}" stroke-dasharray="2.2 2.4" stroke-dashoffset="${f(acc - dir*GST.clock*16)}" stroke-linecap="round" opacity="${f(flow)}"/>`;
     acc += ln;
-    const bb = bboxOf([a, b]); bb[0] = bb[0].map(v => v - wd); bb[1] = bb[1].map(v => v + wd);
-    PARTS.push({ svg: s, pts: [a, b, vadd(a, [0, 0, .01]), vadd(b, [0, 0, .01])], box: bb, sys: 4, n: 21, shell: false, rank: 0, hose: true });
+    // a hose piece is a thin square-section rod: a real convex solid, so it sorts like every other part
+    const d = norm(sub(b, a)), u = norm(cross(d, Math.abs(d[2]) < .9 ? [0,0,1] : [1,0,0])), v = cross(d, u), hw = wd + .22, ring = e => [[1,1],[-1,1],[-1,-1],[1,-1]].map(([cu, cv]) => [0,1,2].map(k => e[k] + hw*(cu*u[k] + cv*v[k])));
+    const A = ring(a), B = ring(b), pts = [...A, ...B];
+    PARTS.push({ svg: s, pts, planes: planesOf(A, B), box: bboxOf(pts), sys: 4, n: 21, shell: false, rank: 0, hose: true, seg: hoseId });
   }
 }
 // decoration on a local plane face: draws fn() only while the face (local normal n) faces the viewer
 const onF = (n, fn) => fvis(n) ? fn() : '';
-const dpoly = (pts, col, w = .6) => fill(wpd(pts), col) + (w ? ink(wpd(pts), w) : '');
+const dpoly = (pts, col, w = .6) => shape(pts.map(wpt), col, w);
 const dline = (pts, w = .6, col = INK) => `<path d="${wpd(pts, false)}" fill="none" stroke="${col}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`;
 
 /* ================= 1 驾驶室与底盘: frame, axles, springs, wheels, engine, gearbox, shafts (cab in c_cab.js) ================= */
@@ -888,14 +926,18 @@ function leafPack(x0, x1, y0, y1, zb, leaves, up){
   for (let i = 0; i < leaves; i++){ const sh = (x1 - x0)*i*.13, z0 = up ? zb + i*.9 : zb - (i + 1)*.9;
     gB(x0 + sh, y0, z0, x1 - sh, y1, z0 + .85, CHS, .5, { ink: .8 }); }
 }
+const RAIL_CUTS = [24, 50, 75.5, 104, 138, 160.5, 167, 172];   // where the rails are joined: at cross members, and either side of the radiator
 function buildChassis(st){
   /* frame: two C rails (web + flanges opening inward), cross members, cab mounts, bumper */
   use('ch', 6);
   for (const [yo, sg] of [[RAIL_Y[0], 1], [RAIL_Y[1], -1]]){
     const yi = yo + sg*.6, yf = yo + sg*1.6;
-    gB(24, Math.min(yo, yi), RZ0, 172, Math.max(yo, yi), RZ1, CHS, .7, { ink: 1.6 });
-    gB(24, Math.min(yi, yf), RZ1 - .5, 172, Math.max(yi, yf), RZ1, CHS, .5, { ink: .9 });
-    gB(24, Math.min(yi, yf), RZ0, 172, Math.max(yi, yf), RZ0 + .5, CHS, .5, { ink: .9 });
+    // a rail is built in lengths that meet at the cross members: one 150-unit slab would cut across engine, gearbox and
+    // body in the sort (a long part cannot be put in front of some neighbours and behind others)
+    for (let i = 0; i < RAIL_CUTS.length - 1; i++){ const x0 = RAIL_CUTS[i], x1 = RAIL_CUTS[i+1];
+      gB(x0, Math.min(yo, yi), RZ0, x1, Math.max(yo, yi), RZ1, CHS, .7, { ink: 1.6 });
+      gB(x0, Math.min(yi, yf), RZ1 - .5, x1, Math.max(yi, yf), RZ1, CHS, .5, { ink: .9 });
+      gB(x0, Math.min(yi, yf), RZ0, x1, Math.max(yi, yf), RZ0 + .5, CHS, .5, { ink: .9 }); }
   }
   for (const xc of [27, 50, 75.5, 104, 138, 167]) gB(xc - 1, 17, 17.5, xc + 1, 33, 20.5, CHS, .6, { ink: 1 });
   for (const xc of [143, 168]) for (const y of [17.2, 31.4]) gB(xc - 1.3, y, RZ1, xc + 1.3, y + 1.4, 27, RUB, .5, { ink: .8 });   // cab mounts
@@ -1184,12 +1226,14 @@ function buildGate(st){
         return d; }); }
     return s; } });
   // hinge lugs on the gate and the hinge pins
-  for (const yy of [4.5, 45.5]){ gB(38.6, yy - 2.2, 63.5, 41.2, yy - 1, 66, GRND, .4, { ink: .8, shell: false }); gR([HINGE[0], yy - 2.6, HINGE[1] + .4], [HINGE[0], yy + 2.6, HINGE[1] + .4], .6, ALU, .4, { shell: false }); }
+  for (const yy of [4.5, 45.5]){ gB(38.6, yy - 2.2, 63.5, 41.2, yy - 1, 66, GRND, .4, { ink: .8, shell: false }); gR([HINGE[0], yy - 2.6, HINGE[1]], [HINGE[0], yy + 2.6, HINGE[1]], .6, ALU, .4, { shell: false }); }
   // tailgate lift cylinders: from brackets on the box sides to lugs on the gate sides
-  for (const yy of [.2, 49.8]){
-    gB(44, yy - .6, 30, 47.5, yy + .6, 33, GRND, .4, { ink: .8, shell: false });
+  for (const yy of [-.4, 50.4]){
+    use('body', 12, { shell: false });
+    gB(44, yy < YC ? yy - .6 : 48.8, 30, 47.5, yy < YC ? 1.2 : yy + .6, 33, GRND, .4, { ink: .8, shell: false });
+    use('gate', 12, { shell: false });
     gCyl(wAt('body', [45.6, yy, 31.5]), wAt('gate', [33, yy, 55]), 1.15, 13, BLU, { world: true, shell: false });
-    gB(32, yy - .6, 53.8, 34.6, yy + .6, 56.4, GRND, .4, { ink: .8, shell: false });
+    gB(32, yy < YC ? yy - .6 : 49, 53.8, 34.6, yy < YC ? 1 : yy + .6, 56.4, GRND, .4, { ink: .8, shell: false });
   }
   /* packer inside */
   use('gate', 9);
@@ -1216,9 +1260,125 @@ function buildGate(st){
     heap(c, Math.round(16*st.hop), 5.5, 17, 1.2);
   }
 }
+/* ================= 垃圾桶规格: styles (款式) x sizes (容量) x waste-sorting types (分类), all data-driven =================
+   Bin frame: x = depth (front face toward the truck, the lifter's comb is at x 2.6..3.6), y = width about YC, z = up from the
+   ground. Every number a bin is built from comes from its spec, so any style / size can be combined with any type (the type only
+   chooses the colour and the markings). A style has its own geometry (src/e_lift.js buildBin dispatches on spec.kind) and its own
+   list of sizes; the size is the litre capacity L (what one emptied bin adds to the body's load is proportional to it).
+     wheelie  两轮翻盖桶  120 / 240 / 360 L   tapered box, hinged lid, two wheels on an axle, push bar     (kind 'box')
+     cart4    四轮大桶    660 / 1100 L         the same box, 4 wheels, a flat lid in two flaps, side grips   (kind 'box')
+     drum     圆形铁桶    100 / 200 L          16-sided steel drum, two rolling hoops, knob lid, welded bracket, no wheels (kind 'drum')
+     dome     圆顶投放桶  120 / 240 L          rounded-corner box, a faceted dome on a hinge, posting hatches in its sides, 2 wheels (kind 'box')
+     pedal    脚踏桶      120 / 240 L          rounded-corner wheelie with a foot pedal + lift rod on the back (-x) wall           (kind 'box')
+   What the lifter fixes (see buildLifter): the comb's teeth top at z 20.6, y 19.5..30.5; the carriage plate stands at x >= 2.6
+   (z 14..19.6); the clamp bar closes at x 1.7..3.9, z >= 21.8, y 18.2..31.8; the carriage shoes / mount plates / tip cylinders
+   lie outside y 13.4..36.6. So a bin hangs by a lip bar (half width 3.5..6.8, x 2.6 inside its span, reaching at most x 3.8) whose
+   underside meets the comb (z 20.6); nothing else may stand beyond x 2.65 except the rim / lid edge at z >= 19.55, and above z 21.75
+   everything stays at x <= 1.7 (clear of the clamp bar). A bin whose lip sits lower than the comb rises by dz while it is hooked on
+   (120 L, drums, ...); a taller one has its lip on its front wall and a front face at x <= 1.5. Everything fits the carriage width
+   (total y width <= 24, centred on YC) and stands on z 0. The 240 L wheelie / kitchen entry reproduces the original green bin
+   number for number. The body colour is the type's, unless the bin has a custom colour (st.binColor, binMat below). */
+const GBIN = { l:'#53c25e', m:'#39a246', d:'#1d6a29' };
+const BIN_TYPES = [
+  { id: 'kitchen', name: '厨余垃圾', mat: GBIN, dot: '#39a246' },
+  { id: 'other',   name: '其他垃圾', mat: { l:'#707780', m:'#4c525b', d:'#2a2d33' }, dot: '#4c525b' },
+  { id: 'recycle', name: '可回收物', mat: { l:'#5d93e8', m:'#3f72c9', d:'#223f86' }, dot: '#3f72c9' },
+  { id: 'hazard',  name: '有害垃圾', mat: { l:'#ef6a58', m:'#cf4535', d:'#80241a' }, dot: '#cf4535' },
+];
+const BIN_TYPE_DEFAULT = 'kitchen', BIN_STYLE_DEFAULT = 'wheelie', BIN_COMB_Z = 20.6;
+const q6 = v => Math.round(v*1e6)/1e6;
+// the numbers every style fills in (the lifter, the pouring and the tests read only these): id = L (litres, unique within a style),
+// name, w (total y width), lip { x0 x1 hy z0 z1 }, lipZ, dz, mouth { x0 x1 hy z lx0 lx1 lhy lz area }, pourX pourZ pourSpread, wheelList.
+// box kind. o: L (litres), bx0 bx1 bhy: bottom ring (back x, front x, half width); tx0 tx1 thy: top ring; zt: top of the body; onLid: the
+// lip bar sits on the lid (else on the front wall at the comb height, or at o.lipZ); fo: how far the rim collar overhangs the front face;
+// lipHW: lip bar half width; wheels: [{ x, r, w, axle, fork }] pairs (outboard of the body, y from bhy + .4);
+// rr: corner radius of the plan (0 = a plain box); lidKind: 'flat' (default) | 'flaps' (two) | 'dome' (o.dome = { sk, dh, r })
+function mkBox(o){
+  const zb = 1.2, lipZ = o.lipZ ?? (o.onLid ? q6(o.zt + 1) : BIN_COMB_Z), cx1 = q6(o.tx1 + o.fo), hy = q6(o.thy + .4);
+  const mw = q6(o.thy - .4), mouthA = (o.tx1 - o.tx0 - .7)*mw*2;
+  return { kind: 'box', ...o, zb, lipZ, dz: q6(BIN_COMB_Z - lipZ), w: q6(2*o.thy),
+    collar: { x0: q6(o.tx0 - .4), x1: cx1, hy, z0: o.zt, z1: q6(o.zt + 1) },
+    lid: { x0: q6(o.tx0 - .6), x1: q6(cx1 + .1), hy, hinge: [q6(o.tx0 - .4), q6(o.zt + 1)], z0: q6(o.zt + 1), z1: q6(o.zt + 1.8) },
+    lip: { x0: o.onLid ? o.tx1 : q6(o.tx1 - (o.lipIn ?? .2)), x1: 3.8, hy: o.lipHW, z0: lipZ, z1: q6(lipZ + 1) },
+    mouth: { x0: q6(o.tx0 + .4), x1: q6(o.tx1 - .3), hy: mw, z: q6(o.zt + 1.02), lx0: q6(o.tx0 + 1), lx1: q6(o.tx1 - .8), lhy: q6(o.thy - 1), lz: q6(o.zt + 1.05), area: mouthA },
+    handle: { x: q6(o.tx0 - 1.2), hy: q6(o.thy - 1.6), z: q6(o.zt - .6) },
+    pourX: q6(o.tx1 - 4.4*(o.tx1 - o.tx0)/13), pourSpread: q6(8*o.thy/5.6), pourZ: q6(o.zt + .4),
+    wheelList: o.wheels.map(w => ({ ...w, x: q6(w.x), z: w.r, y0: q6(o.bhy + .4), y1: q6(o.bhy + (w.w || 1.8)) })) };
+}
+// drum kind. o: L, R (circumradius of the 16-gon), zt (top of the drum), lipHW. The drum's front facet stands at x = 1.4; a bracket plate
+// (a lug on the top rim) carries the lip bar over the lid, so the drum rises by dz while it hooks on. hoops: heights of the two rolling hoops.
+function mkDrum(o){
+  const n = 16, ap = q6(o.R*Math.cos(Math.PI/n)), fx = 1.4, cx = q6(fx - ap), lipZ = q6(o.zt + .8), R = o.R, zt = o.zt;
+  return { kind: 'drum', ...o, n, ap, fx, cx, lipZ, dz: q6(BIN_COMB_Z - lipZ), w: q6(2*(R + .5)), hoops: [q6(zt*.3), q6(zt*.58)],
+    lid: { r: q6(R - .15), z0: zt, z1: q6(zt + .8), hinge: [q6(cx - (R - .15)*Math.cos(Math.PI/n) - .1), q6(zt + .8)], knob: q6(zt + 1.9) },
+    lip: { x0: q6(fx - .1), x1: 3.8, hy: o.lipHW, z0: lipZ, z1: q6(lipZ + 1) },
+    plate: { x0: q6(fx + .3), x1: q6(fx + 1.1), hy: 2.2, z0: q6(zt - 4.4), z1: lipZ },
+    mouth: { x0: q6(cx - .7*R), x1: q6(cx + .7*R), hy: q6(.7*R), z: q6(zt + .03), lx0: q6(cx - .6*R), lx1: q6(cx + .6*R), lhy: q6(.6*R), lz: q6(zt + .05), area: Math.PI*(R - .6)*(R - .6) },
+    pourX: q6(cx + .4*R), pourSpread: q6(1.3*R), pourZ: q6(zt + .4), wheelList: [] };
+}
+const BIN_STYLES = [
+  { id: 'wheelie', name: '两轮翻盖桶', dflt: 240, specs: [
+    mkBox({ id: 120, L: 120, name: '120L', style: 'wheelie', bx0: -7.6, bx1: 1.8, bhy: 4.2, tx0: -8.4, tx1: 2.4, thy: 4.8, zt: 16.8, onLid: true, fo: .5, lipHW: 3.8,
+      wheels: [{ x: -7.8, r: 2.2, axle: true }] }),
+    mkBox({ id: 240, L: 240, name: '240L', style: 'wheelie', bx0: -9.6, bx1: 1.8, bhy: 5, tx0: -10.6, tx1: 2.4, thy: 5.6, zt: 19.6, onLid: true, fo: .5, lipHW: 4.5,
+      wheels: [{ x: -9.8, r: 2.6, axle: true }] }),
+    mkBox({ id: 360, L: 360, name: '360L', style: 'wheelie', bx0: -12, bx1: 1, bhy: 5.6, tx0: -13, tx1: 1.4, thy: 6.2, zt: 20.2, onLid: false, fo: .1, lipHW: 5,
+      wheels: [{ x: -12.2, r: 2.8, axle: true }] }) ] },
+  { id: 'cart4', name: '四轮大桶', dflt: 660, specs: [
+    mkBox({ id: 660, L: 660, name: '660L', style: 'cart4', bx0: -11.6, bx1: 1, bhy: 9.4, tx0: -12.6, tx1: 1.4, thy: 10, zt: 23, onLid: false, fo: .1, lipHW: 5.8,
+      lidKind: 'flaps', side: true, noHandle: true, wheels: [{ x: -9.6, r: 3.2, axle: true }, { x: -.6, r: 1.8, w: 1.8, fork: true }] }),
+    mkBox({ id: 1100, L: 1100, name: '1100L', style: 'cart4', bx0: -17.4, bx1: 1, bhy: 9.8, tx0: -18.8, tx1: 1.4, thy: 10.5, zt: 26.6, onLid: false, fo: .1, lipHW: 6.2,
+      lidKind: 'flaps', side: true, noHandle: true, wheels: [{ x: -15.4, r: 3.4, axle: true }, { x: -.8, r: 2, w: 1.9, fork: true }] }) ] },
+  { id: 'drum', name: '圆形铁桶', dflt: 200, specs: [
+    mkDrum({ id: 100, L: 100, name: '100L', style: 'drum', R: 4.6, zt: 14.2, lipHW: 3.6 }),
+    mkDrum({ id: 200, L: 200, name: '200L', style: 'drum', R: 5.8, zt: 17.6, lipHW: 4.2 }) ] },
+  { id: 'dome', name: '圆顶投放桶', dflt: 240, specs: [
+    mkBox({ id: 120, L: 120, name: '120L', style: 'dome', bx0: -7.6, bx1: .8, bhy: 4.2, tx0: -8.4, tx1: 1.2, thy: 4.8, zt: 14, onLid: false, lipZ: 17.2, lipIn: .8, fo: .3, lipHW: 3.8, rr: 1.8,
+      lidKind: 'dome', dome: { sk: 3.4, dh: 4.6, r: 1.8 }, wheels: [{ x: -7.4, r: 2.2, axle: true }] }),
+    mkBox({ id: 240, L: 240, name: '240L', style: 'dome', bx0: -9.6, bx1: .8, bhy: 5, tx0: -10.6, tx1: 1.2, thy: 5.6, zt: 15.6, onLid: false, lipZ: 20.6, lipIn: .8, fo: .3, lipHW: 4.5, rr: 2.2,
+      lidKind: 'dome', dome: { sk: 3.6, dh: 5.2, r: 2.2 }, wheels: [{ x: -9.4, r: 2.6, axle: true }] }) ] },
+  { id: 'pedal', name: '脚踏桶', dflt: 240, specs: [
+    mkBox({ id: 120, L: 120, name: '120L', style: 'pedal', bx0: -7.6, bx1: 1.8, bhy: 4.2, tx0: -8.4, tx1: 2.4, thy: 4.8, zt: 16.8, onLid: true, fo: .5, lipHW: 3.8, rr: 1.8,
+      noHandle: true, pedal: true, wheels: [{ x: -7.0, r: 2.2, axle: true }] }),
+    mkBox({ id: 240, L: 240, name: '240L', style: 'pedal', bx0: -9.6, bx1: 1.8, bhy: 5, tx0: -10.6, tx1: 2.4, thy: 5.6, zt: 19.6, onLid: true, fo: .5, lipHW: 4.5, rr: 2.2,
+      noHandle: true, pedal: true, wheels: [{ x: -9.0, r: 2.6, axle: true }] }) ] },
+];
+BIN_STYLES.forEach(s => { s.sizes = s.specs.map(b => b.id); });
+const BIN_SIZE_DEFAULT = 240;
+const binStyleOf = id => BIN_STYLES.find(s => s.id === id) || BIN_STYLES.find(s => s.id === BIN_STYLE_DEFAULT);
+// the size of a style: the nearest one it offers (a tie goes to the larger); anything that is not a number gives the style's default
+function binSizeFor(styleId, v){
+  const s = binStyleOf(styleId), L = Number(v);
+  if (v === null || v === undefined || v === '' || !Number.isFinite(L)) return s.dflt;
+  return s.sizes.reduce((a, b) => Math.abs(b - L) < Math.abs(a - L) || (Math.abs(b - L) === Math.abs(a - L) && b > a) ? b : a);
+}
+// the first style that makes a bin of exactly this many litres (an old ?bin=660 link has no style): undefined if none does
+const binStyleForSize = v => BIN_STYLES.find(s => s.sizes.includes(Number(v)));
+const binTypeOf = id => BIN_TYPES.find(t => t.id === id) || BIN_TYPES.find(t => t.id === BIN_TYPE_DEFAULT);
+// the bin on show: the spec of its style and size, its type's material (a state without a bin chosen gets the default)
+const binSpec = st => { const s = binStyleOf(st && st.binStyle); return s.specs.find(b => b.id === binSizeFor(s.id, st && st.binSize)); };
+// the body colour: the waste type's own, or a custom colour (st.binColor '#rrggbb') whose light / mid / dark tones come from the same
+// luminance-aware helper the truck paint uses (tuneOf / triM in src/g_skin.js), so near-white and near-black bins still shade
+const binTones = hex => { const t = tuneOf(hex); return triM(t.m, t.wl, t.dk); };
+const binMat = st => { const c = st && hexOf(st.binColor); return c ? binTones(c) : binTypeOf(st && st.binType).mat; };
+// the choice is remembered in the browser when it can be (storage may be missing, blocked or hold garbage: then it simply is not)
+const BIN_STORE = 'garbage-truck.bin';
+function binStored(){
+  try {
+    const o = JSON.parse(localStorage.getItem(BIN_STORE));
+    if (o && typeof o === 'object'){
+      const sty = BIN_STYLES.find(s => s.id === o.binStyle), ty = BIN_TYPES.find(t => t.id === o.binType);
+      return { binStyle: sty && sty.id, binSize: sty && sty.sizes.includes(o.binSize) ? o.binSize : undefined, binType: ty && ty.id, binColor: hexOf(o.binColor) };
+    }
+  } catch (e) {}
+  return null;
+}
+const binStore = st => { try { localStorage.setItem(BIN_STORE, JSON.stringify({ binStyle: st.binStyle, binSize: st.binSize, binType: st.binType, binColor: hexOf(st.binColor) })); } catch (e) {} };
+// how much one emptied bin adds to the body's load: 0.2 for a 240 L bin (two bins fill the last 40 %), in proportion to its size
+const binLoadStep = st => .2*binSpec(st).L/240;
+const BIN_MOUTH0 = BIN_STYLES[0].specs[1].mouth.area;      // the 240 L wheelie's mouth: how much refuse shows in a mouth is scaled by its area
 
 /* ================= 3 上料机构: mount plates + pivot shaft, tipping arms, carriage with comb and clamp, cylinders, bin ================= */
-const GBIN = { l:'#53c25e', m:'#39a246', d:'#1d6a29' };
 // build with an extra local transform in front of the current frame (a lid on its hinge)
 function withXf(xf, nf, fn){ const T0 = CX.T, N0 = CX.N; CX.T = p => T0(xf(p)); CX.N = n => N0(nf(n)); fn(); CX.T = T0; CX.N = N0; }
 function useWorld(n){ use('ch', n); CX.T = p => p; CX.N = q => q; CX.off = [0, 0, 0]; }
@@ -1246,28 +1406,133 @@ function buildLifter(st){
   use('arm', 16);
   for (const y of [17, 33]) gCyl(wAt('arm', [4.8, y, 7.6]), wAt('carr', [4.8, y, 14]), .85, 6.4, BLU, { world: true });
   for (const y of [10.6, 39.4]) gCyl(wAt('lift', [7.2, y, 16.6]), wAt('arm', [2.6, y, 24.1]), 1.05, 9, BLU, { world: true });
-  /* the green 240 L bin: tapered body, rim, lip, lid on its back hinge, two wheels on an axle, handle */
+  /* the bin (style / size / type: src/e_bins.js): its body, rim, lifting lip, lid on its back hinge, wheels or feet, handle */
   use('bin', 14);
-  const bot = [[-9.6, 20, 1.2], [1.8, 20, 1.2], [1.8, 30, 1.2], [-9.6, 30, 1.2]], top = [[-10.6, 19.4, 19.6], [2.4, 19.4, 19.6], [2.4, 30.6, 19.6], [-10.6, 30.6, 19.6]];
-  { const A = bot.map(wpt), Bt = top.map(wpt);
-    push(solid(A, Bt, GBIN, .8) + onF([1,0,0], () => dline([[2.15, 21, 6], [2.15, 29, 6]], .6, GBIN.d)) + hullInk([...A, ...Bt], 2), [...A, ...Bt]); }
-  gB(-11, 19, 19.6, 2.9, 31, 20.6, GBIN, .6, { ink: 1.3, deco: () => onF([0,0,1], () => st.lidA > .05
-    ? dpoly([[-10.2, 19.8, 20.62], [2.1, 19.8, 20.62], [2.1, 30.2, 20.62], [-10.2, 30.2, 20.62]], '#1f2a1c', .5) + (st.binFull > .1 ? lumps((u, v) => [u, v, 20.65], -9.6, 1.6, 20.4, 29.6, Math.round(26*st.binFull), 211) : '')
-    : '') });
-  gB(2.4, 20.5, 20.6, 3.8, 29.5, 21.6, GBIN, .4, { ink: .9 });
-  const la = st.lidA*115*Math.PI/180;
-  withXf(p => rotXZ(p, [-11, 20.6], la), n => rotN(n, la), () => gB(-11.2, 19, 20.6, 3, 31, 21.4, GBIN, .6, { ink: 1.3 }));
-  for (const [y0, y1] of [[18.2, 19.6], [30.4, 31.8]]) gR([-9.8, y0, 2.6], [-9.8, y1, 2.6], 2.6, TYRE, .6, { sides: 16 });
-  gR([-9.8, 19.6, 2.6], [-9.8, 30.4, 2.6], .35, ALU, .4);
-  gR([-11.8, 21, 19], [-11.8, 29, 19], .45, GBIN, .4);
+  buildBin(st, binSpec(st), binMat(st), binTypeOf(st.binType).id);
+  /* a swap in progress: the bin that was just taken off slides away beside the new one (the state already holds the new bin) */
+  if (st.swapT > 0 && st.swapOld){ use('olb', 14); buildBin({ ...st, lidA: 0, binFull: 1 }, binSpec(st.swapOld), binMat(st.swapOld), binTypeOf(st.swapOld.binType).id); }
   /* refuse falling from the bin's mouth into the hopper while it is upside down */
   if (st.pour > 0 && st.pour < 1){
-    const M = FT.bin([-2, YC, 20]), H = FT.gate([15, YC, 22]);
+    const bs = binSpec(st), M = FT.bin([bs.pourX, YC, bs.pourZ]), H = FT.gate([15, YC, 22]), kv = Math.cbrt(bs.L/240), cnt = Math.round(9*Math.sqrt(bs.L/240));
     useWorld(8);
-    for (let i = 0; i < 9; i++){ const t = (st.clock*1.8 + i/9) % 1, k = Math.min(1, st.pour*3)*(1 - Math.max(0, st.pour - .8)*5);
+    for (let i = 0; i < cnt; i++){ const t = (st.clock*1.8 + i/cnt) % 1, k = Math.min(1, st.pour*3)*(1 - Math.max(0, st.pour - .8)*5);
       if (k <= 0) continue;
-      const p = [lerp(M[0], H[0], t), M[1] + (rnd(i + 5) - .5)*8, lerp(M[2], H[2], t) - 6*t*(1 - t)*0 - 2*t*t], h = .8 + .8*rnd(i);
+      const p = [lerp(M[0], H[0], t), M[1] + (rnd(i + 5) - .5)*bs.pourSpread, lerp(M[2], H[2], t) - 6*t*(1 - t)*0 - 2*t*t], h = (.8 + .8*rnd(i))*kv;
       gB(p[0] - h, p[1] - h, p[2] - h, p[0] + h, p[1] + h, p[2] + h, matOf(GAR[i % GAR.length]), .3, { ink: .5 }); }
+  }
+}
+
+
+/* ----- one bin from its spec (src/e_bins.js): the style's geometry, the waste type's colour and markings ----- */
+function buildBin(st, bs, mat, type){ (bs.kind === 'drum' ? buildDrum : buildBox)(st, bs, mat, type); }
+// a waste type's label, drawn in the plane of a face: mark(P3, cu, vc) with P3(u, v) -> local point, centred on (cu, vc), sc = size
+const binMark = (type, mat, sc) => (P3, cu, vc) => {
+  const tri = (r, k = 1) => [P3(cu, vc + r*1.15*k), P3(cu - r, vc - r*.8*k), P3(cu + r, vc - r*.8*k)];
+  const plate = (hu, hv, col) => dpoly(on(([u, v]) => P3(u, v), rrUV(cu - hu, vc - hv, cu + hu, vc + hv, .5, 2)), col, .4);
+  if (type === 'other') return plate(2.4*sc, 1.5*sc, '#c8cdd2') + dline([P3(cu - 1.6*sc, vc), P3(cu + 1.6*sc, vc)], .5, mat.d);
+  if (type === 'recycle') return plate(3.2*sc, 2.4*sc, '#f4f1ea') + dline([...tri(1.6*sc), tri(1.6*sc)[0]], .8, mat.m);
+  if (type === 'hazard') return dpoly(tri(3*sc), '#f3c21e', .6) + dline([P3(cu, vc + .9*sc), P3(cu, vc - .3*sc)], 1, '#2a2a2a') + dline([P3(cu, vc - 1.1*sc), P3(cu, vc - 1.1*sc + .05)], 1.1, '#2a2a2a');
+  return '';
+};
+// the marking on a closed lid's top at height z, ending at x1 (the lid's front): lo(x) / hi(x) = the lid's y limits there
+function binLidMark(type, mat, z, x1, lo, hi){
+  const strip = (xa, xb, col) => dpoly([[xa, lo(xa), z], [xb, lo(xb), z], [xb, hi(xb), z], [xa, hi(xa), z]], col, 0), cut = (x) => dline([[x, lo(x), z], [x, hi(x), z]], .6, mat.d);
+  if (type === 'hazard'){ let d = ''; for (let i = 0; i < 6; i++) d += strip(x1 - 6.4 + i, x1 - 5.4 + i, i % 2 ? '#2a2a2c' : '#f3c21e'); return d; }
+  if (type === 'recycle') return strip(x1 - 2.8, x1 - 1.6, '#f4f1ea');
+  if (type === 'other') return cut(x1 - 3) + cut(x1 - 4.2);
+  return '';
+}
+const binOpen = (st, hg, fn) => { const la = st.lidA*115*Math.PI/180; withXf(p => rotXZ(p, hg, la), n => rotN(n, la), fn); };      // fn builds what hangs on the lid's back hinge
+
+/* box kind (wheelie, cart4, dome, pedal): tapered body, rim collar, lip bar, a lid of the style's kind on its back hinge, wheels, push bar / grips / pedal */
+function buildBox(st, bs, mat, type){
+  const { collar: co, lid, lip, mouth, handle } = bs, hb = bs.bhy, ht = bs.thy, sc = Math.min(1.6, ht/5.6), rr = bs.rr || 0, mark = binMark(type, mat, sc);
+  const fx = z => bs.bx1 + (bs.tx1 - bs.bx1)*(z - bs.zb)/(bs.zt - bs.zb) + .05;      // the front face's x at height z
+  const along = (z, k) => (z - bs.zb)/(bs.zt - bs.zb)*k;
+  const ring = (x0, x1, h, z) => rr ? rrUV(x0, YC - h, x1, YC + h, rr, 2).map(([x, y]) => [x, y, z]) : [[x0, YC - h, z], [x1, YC - h, z], [x1, YC + h, z], [x0, YC + h, z]];
+  // a slab between two heights: a box, or (rounded plan) a rounded prism
+  const slab = (x0, x1, h, z0, z1, w, o) => rr ? gPr(rrUV(x0, YC - h, x1, YC + h, rr, 2), 'z', z0, z1, mat, { ...o, w }) : gB(x0, YC - h, z0, x1, YC + h, z1, mat, w, o);
+  // what each type shows (kitchen: only the drain groove every bin has): a label on the faces, a marking on the closed lid
+  const markFaces = () => {
+    if (type === 'kitchen') return '';
+    const xc = (bs.tx0 + bs.tx1)/2 + 1;
+    return onF([-1,0,0], () => mark((u, v) => [bs.bx0 + (bs.tx0 - bs.bx0)*along(v, 1) - .05, u, v], YC, 11))
+      + [-1, 1].map(sg => onF([0, sg, 0], () => mark((u, v) => [u, YC + sg*(hb + (ht - hb)*along(v, 1) + .05), v], xc, 11))).join('')
+      + onF([1,0,0], () => mark((u, v) => [fx(v), u, v], YC, 11));
+  };
+  const lidTop = (ya, yb) => binLidMark(type, mat, lid.z1 + .03, lid.x1, () => ya, () => yb);
+  { const A = ring(bs.bx0, bs.bx1, hb, bs.zb).map(wpt), Bt = ring(bs.tx0, bs.tx1, ht, bs.zt).map(wpt);
+    push(solid(A, Bt, mat, .8) + onF([1,0,0], () => dline([[bs.tx1 - .25, YC - (ht - 1.6), 6], [bs.tx1 - .25, YC + (ht - 1.6), 6]], .6, mat.d) + '') + markFaces() + hullInk([...A, ...Bt], 2), [...A, ...Bt], { planes: planesOf(A, Bt) }); }
+  const mouthPoly = () => (rr ? rrUV(mouth.x0, YC - mouth.hy, mouth.x1, YC + mouth.hy, Math.max(.6, rr - .5), 2).map(([x, y]) => [x, y, mouth.z])
+    : [[mouth.x0, YC - mouth.hy, mouth.z], [mouth.x1, YC - mouth.hy, mouth.z], [mouth.x1, YC + mouth.hy, mouth.z], [mouth.x0, YC + mouth.hy, mouth.z]]);
+  slab(co.x0, co.x1, co.hy, co.z0, co.z1, .6, { ink: 1.3, deco: () => onF([0,0,1], () => st.lidA > .05
+    ? dpoly(mouthPoly(), '#1f2a1c', .5)
+      + (st.binFull > .1 ? lumps((u, v) => [u, v, mouth.lz], mouth.lx0, mouth.lx1, YC - mouth.lhy, YC + mouth.lhy, Math.round(26*st.binFull*mouth.area/BIN_MOUTH0), 211) : '')
+    : '') });
+  gB(lip.x0, YC - lip.hy, lip.z0, lip.x1, YC + lip.hy, lip.z1, mat, .4, { ink: .9 });
+  const hg = lid.hinge;
+  if (bs.lidKind === 'flaps') binOpen(st, hg, () => { for (const sg of [-1, 1]){      // two flaps side by side, a gap between, a grip ridge on each front edge
+    const y0 = sg > 0 ? YC + .3 : YC - lid.hy, y1 = sg > 0 ? YC + lid.hy : YC - .3;
+    gB(lid.x0, y0, lid.z0, lid.x1, y1, lid.z1, mat, .6, type === 'kitchen' ? { ink: 1.3 } : { ink: 1.3, deco: () => onF([0,0,1], () => lidTop(y0 + .6, y1 - .6)) });
+    gB(lid.x1 - 1.2, y0 + 1.2, lid.z1, lid.x1 - .3, y1 - 1.2, lid.z1 + .5, mat, .4, { ink: .9 }); }
+    gB(lid.x0, YC - .3, lid.z0, lid.x1, YC + .3, lid.z1 - .2, CHS, .3, { ink: .8 }); });         // the dark seam between them
+  else if (bs.lidKind === 'dome') binOpen(st, hg, () => {                    // a faceted dome (stacked frustums, each convex) with posting hatches in its skirt
+    const D = bs.dome, xm = (lid.x0 + lid.x1)/2, len = lid.x1 - lid.x0, prof = rrUV(lid.x0, YC - lid.hy, lid.x1, YC + lid.hy, D.r, 2);
+    const lv = [[0, 1], [D.sk, 1], ...[30, 55, 72, 84, 90].map(a => [D.sk + D.dh*Math.sin(a*Math.PI/180), Math.max(.12, Math.cos(a*Math.PI/180))])];   // the skirt, then an elliptic dome
+    const ha = xm - .22*len, hb2 = xm + .22*len, hz0 = lid.z0 + 1, hz1 = lid.z0 + D.sk - 1.2;
+    const hatches = () => [-1, 1].map(sg => onF([0, sg, 0], () => dpoly(on(([u, v]) => [u, YC + sg*(lid.hy + .04), v], rrUV(ha, hz0, hb2, hz1, .7, 2)), '#1f2a1c', .4))).join('');
+    const at = ([dz, k]) => prof.map(([x, y]) => wpt([xm + (x - xm)*k, YC + (y - YC)*k, lid.z0 + dz]));
+    for (let i = 0; i < lv.length - 1; i++){ const A = at(lv[i]), Bt = at(lv[i + 1]);
+      push(solid(A, Bt, mat, .6) + (i === 0 ? hatches() : '') + hullInk([...A, ...Bt], 1.3), [...A, ...Bt], { planes: planesOf(A, Bt) }); }
+    for (const sg of [-1, 1]) gB(ha - .3, sg > 0 ? YC + lid.hy - .1 : YC - lid.hy - .7, hz1, hb2 + .3, sg > 0 ? YC + lid.hy + .7 : YC - lid.hy + .1, hz1 + .5, mat, .4, { ink: .9 });   // the hood over each hatch
+  });
+  else binOpen(st, hg, () => slab(lid.x0, lid.x1, lid.hy, lid.z0, lid.z1, .6, type === 'kitchen' ? { ink: 1.3 } : { ink: 1.3, deco: () => onF([0,0,1], () => lidTop(YC - lid.hy + .6, YC + lid.hy - .6)) }));
+  for (const w of bs.wheelList){
+    for (const [y0, y1] of [[YC - w.y1, YC - w.y0], [YC + w.y0, YC + w.y1]]) gR([w.x, y0, w.z], [w.x, y1, w.z], w.r, TYRE, .6, { sides: 16 });
+    if (w.axle) gR([w.x, YC - w.y0, w.z], [w.x, YC + w.y0, w.z], .35, ALU, .4);
+    if (w.fork) for (const sg of [-1, 1]) gB(w.x - 1.2, sg > 0 ? YC + hb : YC - w.y1, 2*w.r - .3, w.x + 1.2, sg > 0 ? YC + w.y1 : YC - hb, 2*w.r + .4, CHS, .4, { ink: .8 });   // castor fork plate
+  }
+  if (!bs.noHandle) gR([handle.x, YC - handle.hy, handle.z], [handle.x, YC + handle.hy, handle.z], .45, mat, .4);
+  if (bs.side) for (const sg of [-1, 1]){                                 // a grip bar along each side, on two stubs
+    const z = bs.zt - 3, hw = hb + (ht - hb)*along(z, 1), xa = bs.tx0 + 2.4, xb = bs.tx1 - 2.6, yo = YC + sg*(hw + 1);
+    gR([xa, yo, z], [xb, yo, z], .5, mat, .5, { sides: 10 });
+    for (const x of [xa + .6, xb - .6]) gB(x - .5, sg > 0 ? YC + hw - .05 : YC - hw - .55, z - .45, x + .5, sg > 0 ? YC + hw + .55 : YC - hw + .05, z + .45, mat, .3, { ink: .7 }); }
+  if (bs.pedal){                                                          // foot pedal on the back wall, a lift rod up to the lid's hinge
+    const xw = z => bs.bx0 + (bs.tx0 - bs.bx0)*along(z, 1), rx = z => xw(z) - 1, zl = 2.2, zh = bs.zt - .4;
+    gB(rx(zl) - 3.4, YC - 2, .3, rx(zl) + .5, YC + 2, 1.2, CHS, .5, { ink: 1 });
+    gR([rx(zl), YC, 1.2], [rx(zh + 1), YC, zh + 1], .4, ALU, .5, { sides: 10 });
+    for (const z of [zl, zh]) gB(xw(z) - .6, YC - .7, z - .5, xw(z) + .1, YC + .7, z + .5, CHS, .3, { ink: .7 });
+  }
+}
+
+/* drum kind: a 16-sided steel drum stacked from non-overlapping prisms (chime, body, two hoops, top rim), a lid with a knob on a back hinge,
+   a lug on the rim carrying the lip bar over the lid, label plates for the waste type */
+function buildDrum(st, bs, mat, type){
+  const { lid, lip, plate, mouth } = bs, R = bs.R, zt = bs.zt, cx = bs.cx, n = bs.n, [h1, h2] = bs.hoops, cs = Math.cos(Math.PI/n);
+  const ring = r => Array.from({ length: n }, (_, i) => { const t = (i + .5)/n*2*Math.PI; return [cx + r*Math.cos(t), YC + r*Math.sin(t)]; });      // flat facets face +-x, +-y
+  const seg = (r, z0, z1, o = {}) => gPr(ring(r), 'z', z0, z1, mat, { w: .4, ink: 1.4, ...o });
+  seg(R + .2, 0, 1);
+  seg(R, 1, h1 - .5); seg(R + .5, h1 - .5, h1 + .5, { ink: 1.2 });       // rolling hoop
+  seg(R, h1 + .5, h2 - .5); seg(R + .5, h2 - .5, h2 + .5, { ink: 1.2 });
+  seg(R, h2 + .5, zt - 1);
+  seg(R + .3, zt - 1, zt, { deco: () => onF([0,0,1], () => st.lidA > .05
+    ? dpoly(ring(R - .55).map(([x, y]) => [x, y, zt + .02]), '#1f2a1c', .5)
+      + (st.binFull > .1 ? lumps((u, v) => [u, v, mouth.lz], mouth.lx0, mouth.lx1, YC - mouth.lhy, YC + mouth.lhy, Math.round(26*st.binFull*mouth.area/BIN_MOUTH0), 211) : '')
+    : '') });
+  gB(plate.x0, YC - plate.hy, plate.z0, plate.x1, YC + plate.hy, plate.z1, mat, .5, { ink: 1 });
+  gB(lip.x0, YC - lip.hy, lip.z0, lip.x1, YC + lip.hy, lip.z1, mat, .4, { ink: .9 });
+  const rc = (R + .3)*cs;
+  gB(cx - rc - .8, YC - 1.2, zt - 1, cx - rc, YC + 1.2, zt + .8, mat, .4, { ink: .8 });             // hinge lug behind the rim
+  const lr = Math.sqrt(Math.max(0, (lid.r*cs - .5)*(lid.r*cs - .5))), half = x => Math.sqrt(Math.max(0, lr*lr - (x - cx)*(x - cx)));
+  binOpen(st, lid.hinge, () => {
+    gPr(ring(lid.r), 'z', lid.z0, lid.z1, mat, { w: .5, ink: 1.3, ...(type === 'kitchen' ? {} : { deco: () => onF([0,0,1], () => binLidMark(type, mat, lid.z1 + .03, cx + 3.2, x => YC - half(x), x => YC + half(x))) }) });
+    gR([cx, YC, lid.z1], [cx, YC, lid.knob], .6, mat, .4, { r1: .42, sides: 10 });
+  });
+  if (type !== 'kitchen'){                                                // label plates on the back and side facets
+    const k = R/5.8, sc = .42*k, vc = (h2 + .5 + zt - 1)/2, pw = 1.5*k, z0 = vc - 1.35*k, z1 = vc + 1.65*k, mk = binMark(type, mat, sc), t = .2, a = bs.ap;
+    gB(cx - a - t, YC - pw, z0, cx - a + .02, YC + pw, z1, mat, .3, { ink: .8, deco: () => onF([-1,0,0], () => mk((u, v) => [cx - a - t - .03, u, v], YC, vc)) });
+    for (const sg of [-1, 1]) gB(cx - pw, sg > 0 ? YC + a - .02 : YC - a - t, z0, cx + pw, sg > 0 ? YC + a + t : YC - a + .02, z1, mat, .3,
+      { ink: .8, deco: () => onF([0, sg, 0], () => mk((u, v) => [u, YC + sg*(a + t + .03), v], cx, vc)) });
   }
 }
 
@@ -1305,8 +1570,8 @@ function buildHydraulic(st){
   gHose([g([33.2, 50.8, 27.3]), g([36.5, 50.2, 24.2]), b([40.2, 50.2, 22.8]), b([42, 46, 21.3]), c([46, 35.2, 18.6]), c([102, 35.2, 18.6]), c([116, 38.6, 21.6]), c([116, 40, 21.6])], q, 1);   // return: valve -> tank
   const on = k => (st.pump && A === k) ? 1 : 0;
   // tailgate lift cylinders (left direct, right across under the floor)
-  gHose([g([33.4, 51, 30.4]), g([38.6, 50.9, 31]), b([44.4, 50.6, 31.5])], on('gate'));
-  gHose([g([33.4, 51.2, 29.6]), g([38.6, 51.2, 26.5]), b([43.6, 49.6, 22.6]), b([43.6, .6, 22.6]), b([44.6, .2, 30.6])], on('gate'));
+  gHose([g([33.4, 51, 30.4]), g([38.6, 50.9, 31]), b([45.6, 50.4, 31.5])], on('gate'));
+  gHose([g([33.4, 51.2, 29.6]), g([38.6, 51.2, 26.5]), b([43.6, 49.6, 22.6]), b([43.6, .6, 22.6]), b([45.6, -.4, 31.5])], on('gate'));
   // packer: slide pair and sweep pair, up the gate side and in over the top
   const { Q } = packerGeo(st), u = slideU, sw = [Q[0] + 16*u[0] - 2*u[1], 34, Q[1] + 16*u[1] + 2*u[0]];
   gHose([g([28, 51.6, 30]), g([27, 49.6, 50]), g([33, 49.4, 60.5]), g([36.4, 44.5, 63])], on('slide'));
@@ -1365,18 +1630,119 @@ function buildOther(st){
   }
 }
 
-/* ================= painter's order =================
-   Two parts that overlap on screen are ordered by, in turn: boxes separated along an axis; one part lying wholly
-   outside a face plane of the other (convex parts); a part inside a shell before the shell; then depth. */
-function polysOverlap(A, B){
-  for (const poly of [A, B]){
-    for (let i = 0; i < poly.length; i++){
-      const p = poly[i], q = poly[(i+1) % poly.length], nx = q[1] - p[1], ny = p[0] - q[0], ln = Math.hypot(nx, ny) || 1;
-      let a0 = 1e9, a1 = -1e9, b0 = 1e9, b1 = -1e9;
-      for (const v of A){ const d = (v[0]*nx + v[1]*ny)/ln; if (d < a0) a0 = d; if (d > a1) a1 = d; }
-      for (const v of B){ const d = (v[0]*nx + v[1]*ny)/ln; if (d < b0) b0 = d; if (d > b1) b1 = d; }
-      if (a1 <= b0 + .05 || b1 <= a0 + .05) return false;
+/* ================= 涂装 (skins): repaint the box, cab, lifter and reflective stripes =================
+   A skin rewrites the shared palette objects in place (GRN / GRND = box and tailgate, CABW = cab, ORG = lifter, RFL = reflective
+   red). Nothing derived from them is kept between frames (scene() builds every part again each render), so after applySkin
+   the figure only has to be redrawn (ui.invalidate). The see-through / selection colours (SYSC) and the chassis, tyres,
+   hydraulics and the bins are not touched. The first skin is the original paint, value for value. */
+const triM = (m, wl = .25, dk = .45) => ({ l: mix(m, '#ffffff', wl), m, d: mix(m, '#000000', dk) });
+const triD = (m, dk = .14, dd = .55) => ({ l: m, m: mix(m, '#000000', dk), d: mix(m, '#000000', dd) });
+const SKIN_KEYS = ['GRN', 'GRND', 'CABW', 'ORG'];
+const SKINS = [
+  { id: 'classic',  name: '经典绿', dot: '#5fa43c',
+    GRN: { l:'#80c556', m:'#5fa43c', d:'#376a22' }, GRND: { l:'#5fa43c', m:'#4a8a2e', d:'#2a5218' },
+    CABW: { l:'#fbfaf5', m:'#e4e4dd', d:'#bfc2bc' }, ORG: { l:'#f7a83e', m:'#df842b', d:'#9c5414' }, RFL: '#e8463a' },
+  { id: 'orange',   name: '环卫橙', dot: '#ef8a2c',
+    GRN: triM('#ef8a2c'), GRND: triD('#ef8a2c'), CABW: { l:'#fbfaf5', m:'#e4e4dd', d:'#bfc2bc' }, ORG: triM('#5a6572', .3, .45), RFL: '#d93a2e' },
+  { id: 'sky',      name: '天空蓝', dot: '#4c9be0',
+    GRN: triM('#4c9be0'), GRND: triD('#4c9be0'), CABW: triM('#f1f6fa', .5, .2), ORG: triM('#f5b53c', .3, .42), RFL: '#e8463a' },
+  { id: 'yellow',   name: '警示黄', dot: '#f3c41c',
+    GRN: triM('#f3c41c', .3, .4), GRND: triD('#f3c41c', .12, .5), CABW: { l:'#fbfaf5', m:'#e4e4dd', d:'#bfc2bc' }, ORG: triM('#454b54', .3, .45), RFL: '#e8463a' },
+  { id: 'snow',     name: '雪白', dot: '#e8ece6',
+    GRN: triM('#e8ece6', .6, .28), GRND: triD('#e8ece6', .1, .38), CABW: { l:'#fbfaf5', m:'#e4e4dd', d:'#bfc2bc' }, ORG: { l:'#f7a83e', m:'#df842b', d:'#9c5414' }, RFL: '#e8463a' },
+  { id: 'graphite', name: '深空灰', dot: '#5e6773',
+    GRN: triM('#5e6773', .22, .5), GRND: triD('#5e6773', .15, .55), CABW: triM('#d5dae0', .5, .22), ORG: { l:'#f7a83e', m:'#df842b', d:'#9c5414' }, RFL: '#ff5a48' },
+  { id: 'forest',   name: '墨绿', dot: '#2f6f4d',
+    GRN: triM('#2f6f4d', .25, .5), GRND: triD('#2f6f4d', .16, .58), CABW: { l:'#fbfaf5', m:'#e4e4dd', d:'#bfc2bc' }, ORG: triM('#e9b43a', .3, .42), RFL: '#e8463a' },
+];
+const SKIN_DEFAULT = 'classic';
+const PAINT = { GRN, GRND, CABW, ORG };
+let SKIN_ID = SKIN_DEFAULT;
+const skinOf = id => SKINS.find(s => s.id === id);
+// repaint in place; an unknown id falls back to the original paint. Returns the id that is now on the truck.
+function applySkin(id){
+  const sk = skinOf(id) || skinOf(SKIN_DEFAULT);
+  for (const k of SKIN_KEYS) Object.assign(PAINT[k], sk[k]);
+  RFL = sk.RFL; SKIN_ID = sk.id;
+  return SKIN_ID;
+}
+
+/* ----- 无极调色板: the three zones (box + tailgate, cab, lifter) painted any colour -----
+   A zone colour is the mid tone; the light and dark tones are derived from it like the presets do (triM / triD), but with
+   the spread tuned by brightness so extremes stay readable: near-white keeps its mid slightly dimmed (the light tone needs
+   room above it) and gets a darker shade, near-black gets a lifted mid and a stronger light tone. A colour that is some
+   preset's own zone colour keeps that preset's hand-tuned tones, so editing one zone leaves the others exactly as they look. */
+const ZONE_KEYS = { body: ['GRN', 'GRND'], cab: ['CABW'], lift: ['ORG'] };
+const RFL_CUSTOM = '#e8463a';
+// '#rgb' / '#rrggbb' with or without '#', any case -> '#rrggbb' lowercase, or null
+const hexOf = c => { const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(typeof c === 'string' ? c.trim() : ''); return m ? '#' + (m[1].length === 3 ? [...m[1]].map(x => x + x).join('') : m[1]).toLowerCase() : null; };
+const urlHex = c => typeof c === 'string' && /^#?[0-9a-f]{6}$/i.test(c.trim()) ? hexOf(c) : null;     // URL colours: the full six digits only
+const lumOf = c => (.299*parseInt(c.substr(1, 2), 16) + .587*parseInt(c.substr(3, 2), 16) + .114*parseInt(c.substr(5, 2), 16))/255;
+const smooth = (a, b, x) => { const k = Math.min(1, Math.max(0, (x - a)/(b - a))); return k*k*(3 - 2*k); };
+const hsvHex = (h, s, v) => { const f = n => { const k = (n + h/60) % 6; return v - v*s*Math.max(0, Math.min(k, 4 - k, 1)); };
+  return '#' + [5, 3, 1].map(n => Math.round(f(n)*255).toString(16).padStart(2, '0')).join(''); };
+const hexHsv = c => { const [r, g, b] = [1, 3, 5].map(i => parseInt(c.substr(i, 2), 16)/255), v = Math.max(r, g, b), d = v - Math.min(r, g, b);
+  const h = !d ? 0 : v === r ? (g - b)/d : v === g ? 2 + (b - r)/d : 4 + (r - g)/d; return { h: (h*60 + 360) % 360, s: v ? d/v : 0, v }; };
+function tuneOf(c){
+  const y = lumOf(c), dark = 1 - smooth(.1, .45, y), light = smooth(.6, .95, y);
+  return { m: mix(mix(c, '#ffffff', .18*(1 - smooth(0, .14, y))), '#000000', .12*smooth(.86, 1, y)),
+    wl: .25 + .25*dark + .35*light, dk: .45 + .2*dark - .1*light, k: .14 - .04*light + .2*dark, dd: .55 - .15*light };
+}
+// the tones for one zone: [GRN, GRND] for the box, [CABW] / [ORG] otherwise
+function zoneTones(z, hex){
+  const ks = ZONE_KEYS[z], sk = SKINS.find(s => s[ks[0]].m === hex);
+  if (sk) return ks.map(n => sk[n]);
+  const t = tuneOf(hex); return [triM(t.m, t.wl, t.dk*(z === 'cab' ? .7 : 1)), triD(t.m, t.k, t.dd)].slice(0, ks.length);
+}
+// the zone colours a preset shows (its mid tones): the picker starts from these
+const paintOf = id => { const sk = skinOf(id) || skinOf(SKIN_DEFAULT); return { body: sk.GRN.m, cab: sk.CABW.m, lift: sk.ORG.m }; };
+// anything -> { body, cab, lift } of valid '#rrggbb'; a missing or invalid zone takes base's
+const paintNorm = (p, base = paintOf()) => { const o = {}; for (const z in ZONE_KEYS) o[z] = hexOf(p && p[z]) || base[z]; return o; };
+// repaint in place from { body, cab, lift } (normalised hex). Returns 'custom'.
+function applyPaint(p){
+  for (const z in ZONE_KEYS) ZONE_KEYS[z].forEach((n, i) => Object.assign(PAINT[n], zoneTones(z, p[z])[i]));
+  RFL = RFL_CUSTOM; SKIN_ID = 'custom';
+  return SKIN_ID;
+}
+// ?body= ?cab= ?lift= (RRGGBB, '#' optional): any valid one makes a custom paint on top of the ?skin preset (default: the original); else null
+function paintParams(q){
+  const p = paintOf(q.get('skin')); let any = false;
+  for (const z in ZONE_KEYS){ const h = urlHex(q.get(z)); if (h){ p[z] = h; any = true; } }
+  return any ? p : null;
+}
+// the choice is remembered in the browser when it can be (storage may be missing, blocked or hold garbage: then it simply is not).
+// JSON { skin: preset id | 'custom', paint: { body, cab, lift } }; the old key held just a preset id.
+const SKIN_STORE = 'garbage-truck.skin', PAINT_STORE = 'garbage-truck.paint';
+function paintStored(){
+  try {
+    const o = JSON.parse(localStorage.getItem(PAINT_STORE));
+    if (o && typeof o === 'object'){
+      if (o.skin === 'custom') return { skin: 'custom', paint: paintNorm(o.paint) };
+      if (skinOf(o.skin)) return { skin: o.skin, paint: paintOf(o.skin) };
     }
+  } catch (e) {}
+  try { const v = localStorage.getItem(SKIN_STORE); if (skinOf(v)) return { skin: v, paint: paintOf(v) }; } catch (e) {}
+  return null;
+}
+const paintStore = st => { try { localStorage.setItem(PAINT_STORE, JSON.stringify({ skin: st.skin, paint: st.paint })); } catch (e) {} };
+
+/* ================= painter's order =================
+   Every pair of parts that overlap on screen gets an arc "this one first": boxes separated along an axis; else the
+   part whose front face is nearer the viewer along rays through their overlap (frontGap); else (level fronts) one
+   part wholly outside a face plane of the other; a part inside a shell before the shell; last a fixed build-order
+   tie-break. Each arc carries the screen area it decides. The arcs are then added to a depth-sorted order heaviest
+   first, skipping any that would close a cycle (orderParts). */
+function projectionAxes(poly){
+  return poly.map((p, i) => { const q = poly[(i+1) % poly.length], nx = q[1] - p[1], ny = p[0] - q[0], eps = .05*(Math.hypot(nx, ny) || 1);
+    let min = Infinity, max = -Infinity;
+    for (const v of poly){ const d = v[0]*nx + v[1]*ny; if (d < min) min = d; if (d > max) max = d; }
+    return { nx, ny, min, max, eps }; });
+}
+function polysOverlap(A, B, axesA = projectionAxes(A), axesB = projectionAxes(B)){
+  for (const [axes, other] of [[axesA, B], [axesB, A]]) for (const a of axes){
+    let min = Infinity, max = -Infinity;
+    for (const v of other){ const d = v[0]*a.nx + v[1]*a.ny; if (d < min) min = d; if (d > max) max = d; }
+    if (a.max <= min + a.eps || max <= a.min + a.eps) return false;
   }
   return true;
 }
@@ -1388,36 +1754,131 @@ function planeOrder(p, q){
   if (bm < -.08) return 0;
   return dot(best, CAM_V) > 0 ? -1 : 1;
 }
+/* Which of two screen-overlapping convex parts is in front? Look along the view ray: through a point of their overlap on
+   screen, every convex part is hit over an interval of depth, and the one whose front face is nearer the viewer is
+   drawn last. For two parts that do not interpenetrate this is exactly "the viewer is on that side of a plane
+   separating them", it is continuous in the view angle, and (unlike a box or centre test) it is right for long, thin,
+   wrapping parts. Rays are cast through the centre of the overlap polygon and a few points toward its corners. */
+const RAY = { t0: 0, t1: 0 };
+function rayTable(p){                       // per face plane: normal . right, . down, . toward viewer, offset
+  const pl = p.planes, m = new Float64Array(pl.length*4);
+  for (let i = 0; i < pl.length; i++){ const n = pl[i][0]; m[4*i] = dot(n, CAM_R); m[4*i+1] = dot(n, CAM_D); m[4*i+2] = dot(n, CAM_V); m[4*i+3] = pl[i][1]; }
+  return m;
+}
+function rayHit(m, a, b){                   // ray = a*right + b*down + t*toward-viewer; sets RAY.t0/t1 = depth interval inside the solid
+  let t0 = -Infinity, t1 = Infinity;
+  for (let i = 0; i < m.length; i += 4){
+    const num = m[i+3] - a*m[i] - b*m[i+1], s = m[i+2];
+    if (s > 1e-9){ const t = num/s; if (t < t1) t1 = t; } else if (s < -1e-9){ const t = num/s; if (t > t0) t0 = t; } else if (num < 0) return false;
+  }
+  if (t0 > t1 + 1e-7) return false;
+  RAY.t0 = t0; RAY.t1 = t1; return true;
+}
+function clipConvex(S, C){                  // Sutherland-Hodgman, convex S by convex C (both counter-clockwise)
+  let out = S;
+  for (let i = 0; i < C.length && out.length; i++){
+    const a = C[i], b = C[(i+1) % C.length], ex = b[0] - a[0], ey = b[1] - a[1], inp = out; out = [];
+    for (let j = 0; j < inp.length; j++){
+      const p = inp[j], q = inp[(j+1) % inp.length], sp = ex*(p[1] - a[1]) - ey*(p[0] - a[0]), sq = ex*(q[1] - a[1]) - ey*(q[0] - a[0]);
+      if (sp >= 0) out.push(p);
+      if ((sp >= 0) !== (sq >= 0)){ const t = sp/(sp - sq); out.push([p[0] + (q[0] - p[0])*t, p[1] + (q[1] - p[1])*t]); }
+    }
+  }
+  return out;
+}
+// depth by which p's front face is nearer the viewer than q's, averaged over the rays through their overlap, and the
+// smallest clearance between the two solids along those rays (negative: they interpenetrate on some ray)
+const GAP = { gap: NaN, clear: 0, area: 0 };
+function frontGap(p, q, s0){
+  GAP.gap = NaN; GAP.clear = 0; GAP.area = 0;
+  const poly = clipConvex(p.hl, q.hl);
+  if (poly.length < 3 || !p.planes || !q.planes) return NaN;
+  if (!p.rt) p.rt = rayTable(p);
+  if (!q.rt) q.rt = rayTable(q);
+  for (let k = 0; k < poly.length; k++){ const a = poly[k], b = poly[(k+1) % poly.length]; GAP.area += a[0]*b[1] - b[0]*a[1]; }
+  GAP.area = Math.abs(GAP.area)/2;
+  const m = [0, 0]; for (const v of poly){ m[0] += v[0]; m[1] += v[1]; } m[0] /= poly.length; m[1] /= poly.length;
+  const step = Math.max(1, Math.ceil(poly.length/4));
+  let sum = 0, wsum = 0, clear = Infinity;
+  for (let k = -1; k < poly.length; k += step){
+    const x = k < 0 ? m[0] : m[0] + (poly[k][0] - m[0])*.6, y = k < 0 ? m[1] : m[1] + (poly[k][1] - m[1])*.6, a = (x - s0[0])/CAM_K, b = (y - s0[1])/CAM_K;
+    if (!rayHit(p.rt, a, b)) continue; const pf = RAY.t1, pb = RAY.t0;
+    if (!rayHit(q.rt, a, b)) continue;
+    const w = k < 0 ? 2 : 1; sum += w*(pf - RAY.t1); wsum += w;
+    const c = Math.max(RAY.t0 - pf, pb - RAY.t1); if (c < clear) clear = c;
+  }
+  if (!wsum) return NaN;
+  GAP.gap = sum/wsum; GAP.clear = clear;
+  return GAP.gap;
+}
+// what the last orderParts did (read by the tests): arcs made, arcs decided only by the tie-break, arcs dropped to break a cycle
+const ORDER_STATS = { pairs: 0, tiebreak: 0, dropped: 0 };
+const ORDER_TOL = .08;                      // world units: below this the fronts are level and the other rules decide
+// pairwise decision: -1 if p goes first, 1 if q does. PAIR_W (its second result) is how much it matters: about the screen
+// area at stake, a quarter of that for parts that interpenetrate (a rod through a bracket, a thing inside a shell),
+// which are the first to give up when a cycle has to be broken.
+let PAIR_W = 0;
+function pairOrder(p, q, s0){
+  let r = sepOrder(p, q);                     // boxes apart along an axis: a plane separates them, nothing to measure
+  if (r){ PAIR_W = (Math.min(p.sb[2], q.sb[2]) - Math.max(p.sb[0], q.sb[0]))*(Math.min(p.sb[3], q.sb[3]) - Math.max(p.sb[1], q.sb[1]))*.5 + 1e-3; return r; }
+  const g = frontGap(p, q, s0);
+  PAIR_W = (GAP.clear > 0 ? 1 : .25)*GAP.area + 1e-3;
+  if (g > ORDER_TOL) return 1;
+  if (g < -ORDER_TOL) return -1;
+  r = planeOrder(p, q);
+  if (!r) r = -planeOrder(q, p);
+  if (r){ PAIR_W = .02; return r; }
+  if (p.rank !== q.rank){ PAIR_W = .01; return p.rank < q.rank ? -1 : 1; }
+  ORDER_STATS.tiebreak++; PAIR_W = .001;
+  return p.i > q.i ? 1 : -1;                  // a fixed, view-independent tie-break (build order): nothing to flicker
+}
 function orderParts(ps){
-  const n = ps.length;
-  for (const p of ps){
-    p.hl = hull(p.pts.map(q => P(q[0], q[1], q[2])));
+  const n = ps.length, s0 = P(0, 0, 0);
+  ORDER_STATS.pairs = ORDER_STATS.tiebreak = ORDER_STATS.dropped = 0;
+  for (let i = 0; i < n; i++){ const p = ps[i];
+    p.i = i; p.hl = hull(p.pts.map(q => P(q[0], q[1], q[2])));
     let a = 1e9, b = 1e9, c = -1e9, d = -1e9;
     for (const q of p.hl){ if (q[0] < a) a = q[0]; if (q[0] > c) c = q[0]; if (q[1] < b) b = q[1]; if (q[1] > d) d = q[1]; }
-    p.sb = [a, b, c, d]; p.dp = depthOf(boxMid(p.box));
+    p.sb = [a, b, c, d]; p.dp = depthOf(boxMid(p.box)); p.axes = projectionAxes(p.hl); p.rt = null;
   }
-  const adj = Array.from({ length: n }, () => []), ind = new Array(n).fill(0);
+  const EA = [], EB = [], EW = [];                // arcs: EA goes before EB, with weight EW
   const idx = [...ps.keys()].sort((i, j) => ps[i].sb[0] - ps[j].sb[0]);
   for (let ii = 0; ii < n; ii++){ const i = idx[ii], p = ps[i];
     for (let jj = ii + 1; jj < n; jj++){ const j = idx[jj], q = ps[j];
       if (q.sb[0] >= p.sb[2]) break;
       if (p.sb[3] <= q.sb[1] || q.sb[3] <= p.sb[1]) continue;
-      if (!polysOverlap(p.hl, q.hl)) continue;
-      let r = sepOrder(p, q);
-      if (!r) r = planeOrder(p, q);
-      if (!r) r = -planeOrder(q, p);
-      if (!r && p.rank !== q.rank) r = p.rank < q.rank ? -1 : 1;
-      if (!r) r = p.dp < q.dp ? -1 : 1;
-      if (r < 0){ adj[i].push(j); ind[j]++; } else { adj[j].push(i); ind[i]++; } } }
-  const ready = [], done = new Array(n).fill(false), out = [];
-  for (let i = 0; i < n; i++) if (!ind[i]) ready.push(i);
-  while (out.length < n){
-    if (!ready.length){ let best = -1; for (let i = 0; i < n; i++) if (!done[i] && (best < 0 || ind[i] < ind[best] || (ind[i] === ind[best] && ps[i].dp < ps[best].dp))) best = i; ready.push(best); }
-    let bi = 0; for (let k = 1; k < ready.length; k++) if (ps[ready[k]].dp < ps[ready[bi]].dp) bi = k;
-    const u = ready.splice(bi, 1)[0]; if (done[u]) continue; done[u] = true; out.push(u);
-    for (const v of adj[u]) if (!done[v] && --ind[v] === 0) ready.push(v);
+      if (p.seg !== undefined && p.seg === q.seg && Math.abs(i - j) === 1) continue;     // neighbouring pieces of one hose
+      if (!polysOverlap(p.hl, q.hl, p.axes, q.axes)) continue;
+      const r = pairOrder(p, q, s0); ORDER_STATS.pairs++;
+      EA.push(r < 0 ? i : j); EB.push(r < 0 ? j : i); EW.push(PAIR_W); } }
+  /* Start from the depth order and add the arcs most worth keeping first (largest area where the order is certain),
+     each only if it does not close a cycle (incremental topological order, Pearce-Kelly). A cycle of mutual occlusion
+     therefore gives up its least visible arc, the rest of the order stays as close to the plain depth order as the
+     arcs allow, and it changes smoothly as the view turns. */
+  const ne = EW.length, key = new Float64Array(ne);          // sort by weight (quantised), heaviest last; the arc number breaks ties
+  for (let e = 0; e < ne; e++) key[e] = Math.floor(Math.min(EW[e]*64, 1e9))*1048576 + e;
+  key.sort();
+  const seq = [...ps.keys()].sort((i, j) => ps[i].dp - ps[j].dp || i - j), ord = new Int32Array(n);
+  seq.forEach((u, k) => ord[u] = k);
+  const hF = new Int32Array(n).fill(-1), hB = new Int32Array(n).fill(-1), nF = new Int32Array(ne), nB = new Int32Array(ne), seen = new Uint8Array(n);
+  for (let k = ne - 1; k >= 0; k--){ const e = key[k] % 1048576, x = EA[e], y = EB[e];
+    if (ord[x] > ord[y]){                                  // against the current order: does y already lead to x?
+      const lb = ord[y], ub = ord[x], F = [y], B = [x];
+      seen[y] = 1; let cyc = false;
+      for (let t = 0; t < F.length && !cyc; t++) for (let a = hF[F[t]]; a >= 0; a = nF[a]){ const v = EB[a];
+        if (v === x){ cyc = true; break; } if (!seen[v] && ord[v] < ub){ seen[v] = 1; F.push(v); } }
+      if (!cyc){ seen[x] = 1;
+        for (let t = 0; t < B.length; t++) for (let a = hB[B[t]]; a >= 0; a = nB[a]){ const v = EA[a]; if (!seen[v] && ord[v] > lb){ seen[v] = 1; B.push(v); } } }
+      for (const u of F) seen[u] = 0; for (const u of B) seen[u] = 0;
+      if (cyc){ ORDER_STATS.dropped++; continue; }
+      F.sort((a, b) => ord[a] - ord[b]); B.sort((a, b) => ord[a] - ord[b]);
+      const L = B.concat(F), slots = L.map(u => ord[u]).sort((a, b) => a - b);
+      L.forEach((u, t) => { ord[u] = slots[t]; seq[slots[t]] = u; });
+    }
+    nF[e] = hF[x]; hF[x] = e; nB[e] = hB[y]; hB[y] = e;
   }
-  return out.map(i => ps[i]);
+  const out = seq.map(i => ps[i]);
+  return out;
 }
 
 /* ================= labels: anchors per part number (local point in a frame, moved like the part) ================= */
@@ -1511,7 +1972,7 @@ function scene(st, m){
   const Rr = Math.hypot((bx[1][0] - bx[0][0])/2, (bx[1][1] - bx[0][1])/2), Hh = bx[1][2] - Math.min(0, bx[0][2]);
   const pc = Math.cos(PITCH*Math.PI/180), ps = Math.sin(PITCH*Math.PI/180);
   const Wp = 2*Rr*CAM_K*.97, Hp = CAM_K*(pc*Hh + 2*Rr*ps*.85);
-  const showL = st.sel > 0 || st.busy || !document.documentElement.classList.contains('nolabels');
+  const showL = st.sel > 0 || st.busy || st.auto || !document.documentElement.classList.contains('nolabels');
   const zt = Math.max(.5, Math.min(2.2, Math.min((showL ? .64 : .9)*vb.width/Wp, .84*vb.height/Hp)));
   st.zs = st.zs ? st.zs + (zt - st.zs)*.2 : zt;
   if (Math.abs(st.zs - zt) > .002) st.zoomMoving = true; else { st.zs = zt; st.zoomMoving = false; }
@@ -1549,10 +2010,10 @@ function scene(st, m){
     title = { k: st.sel, text: SYSN[st.sel], X: ws.reduce((a, q) => a + q[0], 0)/ws.length, Y: Math.min(...ws.map(q => q[1])) - 34*INK0 };
   } else if (st.busy || st.auto){
     for (const n of [14, 15, 16, 24, 9, 10, 12, 18, 20, 21]) items.push({ n, text: PNAME[n], w: lblPoint(n), on: act.has(n), always: true });
-  } else {
+  } else if (!document.documentElement.classList.contains('nolabels')) {
     for (let n = 1; n <= 25; n++) items.push({ n, text: PNAME[n], w: lblPoint(n), on: false });
   }
-  out += labelLayer(st, items, title, Zp, INK0);
+  if (items.length || title) out += labelLayer(st, items, title, Zp, INK0);
   return out;
 }
 // refuse pushed out on the ground behind the open tailgate (a mound), and the stream falling into it
@@ -1574,24 +2035,25 @@ function buildPile(st){
 let ui;
 const ejOf = L => EJ0 + L*(EJ1 - EJ0);
 const ORDER = [1, 2, 3, 4, 5];
-const assembled = st => st.p.every(v => v < .001) && st.tgt.every(v => v === 0);
+const assembled = st => st.p.every(v => v < .001) && st.tgt.every(v => v === 0) && st.subSel === 0 && Object.values(st.pull).every(v => v < .001);
+function stopAuto(st){ st.auto = false; st.autoWait = 0; st.pending = null; }
 function setTargets(st, want, stagger){            // want[k] 0/1; stagger: separate one after another
   const opening = ORDER.filter(k => want[k] && !st.tgt[k]), closing = ORDER.filter(k => !want[k] && st.tgt[k]);
   opening.forEach((k, i) => { st.tgt[k] = 1; st.dl[k] = stagger ? i*.28 : 0; });
   closing.reverse().forEach((k, i) => { st.tgt[k] = 0; st.dl[k] = stagger ? i*.28 : 0; });
   run();
 }
-function explodeAll(){ const st = ui.st; if (st.busy) return ui.flash('正在工作，等这一步做完'); st.sel = -1; st.subSel = 0; setTargets(st, [0, 1, 1, 1, 1, 1], true); }
-function collapseAll(){ const st = ui.st; st.sel = -1; st.subSel = 0; setTargets(st, [0, 0, 0, 0, 0, 0], true); }
+function explodeAll(){ const st = ui.st; if (st.busy) return ui.flash('正在工作，等这一步做完'); stopAuto(st); st.sel = -1; st.subSel = 0; setTargets(st, [0, 1, 1, 1, 1, 1], true); }
+function collapseAll(){ const st = ui.st; if (st.busy) return ui.flash('正在工作，等这一步做完'); stopAuto(st); st.sel = -1; st.subSel = 0; setTargets(st, [0, 0, 0, 0, 0, 0], true); }
 function pickSystem(k){
   const st = ui.st; if (st.busy) return ui.flash('正在工作，等这一步做完');
-  st.sel = k; st.subSel = 0; const w = [0, 0, 0, 0, 0, 0]; w[k] = 1; setTargets(st, w, false);
+  stopAuto(st); st.sel = k; st.subSel = 0; const w = [0, 0, 0, 0, 0, 0]; w[k] = 1; setTargets(st, w, false);
 }
-function putBack(){ const st = ui.st; st.sel = -1; st.subSel = 0; setTargets(st, [0, 0, 0, 0, 0, 0], false); }
+function putBack(){ const st = ui.st; if (st.busy) return ui.flash('正在工作，等这一步做完'); stopAuto(st); st.sel = -1; st.subSel = 0; setTargets(st, [0, 0, 0, 0, 0, 0], false); }
 function pickPart(k, n){
-  const st = ui.st;
+  const st = ui.st; if (st.busy) return ui.flash('正在工作，等这一步做完');
   if (st.sel !== k) return pickSystem(k);
-  st.subSel = st.subSel === n ? 0 : n; run();
+  stopAuto(st); st.subSel = st.subSel === n ? 0 : n; run();
 }
 
 /* ----- the working cycle: each step is a list of timed moves; act = the cylinder pair the valve is feeding ----- */
@@ -1612,7 +2074,7 @@ const STEPS = {
     { d: 1, act: 'slide', f: (st, t) => { st.slide = sstep(t); } },
     { d: 1.1, act: 'blade', f: (st, t) => { st.blade = 1 - sstep(t); st.pk = .5*sstep(t); } },
     { d: 1.3, act: 'slide', f: (st, t) => { st.slide = 1 - sstep(t); st.pk = .5 + .5*sstep(t);
-        st.load = Math.min(1, st.L0 + .2*sstep(t)); st.ej = ejOf(st.load);
+        st.load = Math.min(1, st.L0 + binLoadStep(st)*sstep(t)); st.ej = ejOf(st.load);
         if (t >= 1){ st.hop = 0; st.pk = 0; st.packed = true; } } } ] },
   press: { name: '推实', segs: [ { d: 1.2, act: 'eject', f: (st, t) => { st.ej = ejOf(st.load) - 3.2*Math.sin(Math.PI*t); st.dense = Math.min(1, st.d0 + .35*sstep(t)); if (t >= 1) st.packed = false; } } ] },
   dump: { name: '卸料', segs: [
@@ -1625,42 +2087,172 @@ const STEP_ORDER = ['hook', 'lift', 'tip', 'pack', 'press', 'dump'];
 // why a step can't run yet (the hint names the step that has to come first), or '' if it can
 function whyNot(st, id){
   const pct = Math.round(st.load*100);
-  if (id === 'hook') return st.hook >= 1 ? '桶已挂好：下一步提升' : st.hop > .05 && st.load < 1 ? '' : st.load >= 1 ? '车厢已满：先卸料' : '';
+  if (!Object.hasOwn(STEPS, id)) return '未知步骤：请选择有效的工作步骤';
+  if (st.gate > 0 && ['hook', 'lift', 'tip', 'pack', 'press'].includes(id)) return '先关闭后门，再继续工作';
+  if (id === 'hook') return st.hook >= 1 ? '桶已挂好：下一步提升' : st.hop > .05 ? '料斗有垃圾：先压缩' : st.packed ? '先推实，再挂桶' : st.load >= .999 ? '车厢已满：先卸料' : '';
   if (id === 'lift') return st.hook < 1 ? '先挂桶，再提升' : st.lift >= 1 ? '已经提升：下一步翻倒' : '';
   if (id === 'tip') return st.hook < 1 ? '先挂桶、提升，再翻倒' : st.lift < 1 ? '先提升，再翻倒' : '';
-  if (id === 'pack') return st.hook >= 1 ? '先把垃圾桶倒完放下' : st.hop < .05 ? '料斗是空的：先挂桶、提升、翻倒' : '';
+  if (id === 'pack') return st.load >= .999 ? '车厢已满：先卸料' : st.hook >= 1 ? '先把垃圾桶倒完放下' : st.hop < .05 ? '料斗是空的：先挂桶、提升、翻倒' : '';
   if (id === 'press') return st.hop > .05 ? '先压缩，再推实' : !st.packed ? '先压缩，再推实' : '';
-  if (id === 'dump') return st.load < .999 ? `车厢未满（${pct}%）：继续装桶、压缩` : st.packed ? '先推实，再卸料' : '';
+  if (id === 'dump') return st.load < .999 ? `车厢未满（${pct}%）：继续装桶、压缩` : st.packed ? '先推实，再卸料' : [st.hook, st.lift, st.tip, st.clamp].some(v => v > .001) ? '先放下垃圾桶并让提升机构归位，再卸料' : '';
   return '';
 }
 function doStep(id, quiet){
   const st = ui.st;
   if (st.busy){ if (!quiet) ui.flash('正在动作，等这一步做完'); return false; }
   const w = whyNot(st, id); if (w){ ui.flash(w, 2000); return false; }
-  if (!assembled(st)){ collapseAll(); ui.flash('先合拢，再工作'); st.pending = id; return false; }
+  if (!assembled(st)){ st.sel = -1; st.subSel = 0; st.pending = id; setTargets(st, [0, 0, 0, 0, 0, 0], true); ui.flash('先合拢，再工作'); return false; }
   st.busy = true; st.cur = { id, i: 0, t: 0 }; st.L0 = st.load; st.d0 = st.dense; st.ejS = st.ej;
   run(); return true;
 }
 function nextAuto(st){
-  if (st.load >= .999) return st.packed ? 'press' : 'dump';
-  if (st.hook < 1 && st.hop < .05) return 'hook';
   if (st.hook >= 1 && st.lift < 1) return 'lift';
-  if (st.lift >= 1) return 'tip';
+  if (st.hook >= 1 && st.lift >= 1) return 'tip';
   if (st.hop > .05) return 'pack';
   if (st.packed) return 'press';
+  if (st.load >= .999) return 'dump';
   return 'hook';
 }
+function startAutoStep(st){ if (!doStep(nextAuto(st), true) && !st.pending) stopAuto(st); }
 function toggleAuto(){
   const st = ui.st;
-  if (st.auto){ st.auto = false; return ui.flash('做完这一步后停下'); }
-  st.auto = true; st.autoN = 0;
+  if (st.auto){ stopAuto(st); return ui.flash('做完这一步后停下'); }
+  st.auto = true; st.autoWait = 0; st.autoN = 0;
   if (!st.xrT) setXr(1);
-  if (!st.busy) doStep(nextAuto(st), true);
+  if (!st.busy) startAutoStep(st);
 }
 function setXr(v){ const st = ui.st; st.xrT = v; const b = document.getElementById('xrb'); if (b) b.setAttribute('aria-pressed', !!v); run(); }
 
+/* ----- 涂装 and 垃圾桶: repaint the truck; swap the bin (only while it stands free and nothing is running) ----- */
+function setSkin(id, remember){
+  applySkin(id); ui.st.skin = SKIN_ID; ui.st.paint = paintOf(SKIN_ID);          // the picker starts from what is on the truck
+  if (remember) paintStore(ui.st);
+  if (remember) ui.flash(`涂装：${skinOf(SKIN_ID).name}`);
+  ui.invalidate();
+}
+function binBusy(st){ return st.hook > 0 || st.busy || !!st.cur || !!st.pending; }
+// patch: any of binStyle / binSize / binType. A size the style does not make becomes the nearest one it does. The picture of the swap
+// (st.swapT 1 -> 0, see makeFrames) is only an offset: the state holds the new bin at once.
+function setBin(patch){
+  const st = ui.st;
+  if (binBusy(st)) return ui.flash('先把垃圾桶倒完放下，再换桶', 2000);
+  const old = { binStyle: binStyleOf(st.binStyle).id, binSize: binSpec(st).id, binType: binTypeOf(st.binType).id, binColor: st.binColor || null };
+  Object.assign(st, patch);
+  st.binStyle = binStyleOf(st.binStyle).id; st.binSize = binSizeFor(st.binStyle, st.binSize); st.binType = binTypeOf(st.binType).id;
+  st.binFull = 1; st.lidA = 0; st.pour = 0;                       // the new bin stands full, lid shut
+  binStore(st);
+  if (st.binStyle !== old.binStyle || st.binSize !== old.binSize || st.binType !== old.binType){ st.swapOld = old; st.swapT = 1; run(); }
+  ui.flash(`垃圾桶：${binLabel(st)}`); ui.invalidate();
+}
+const binLabel = st => `${binStyleOf(st.binStyle).name} ${binSpec(st).name} ${binTypeOf(st.binType).name}`;
+const skinChoices = st => [{ heading: '预设' }, ...SKINS.map(k => ({ label: k.name, swatch: k.dot, current: st.skin === k.id, onClick: () => setSkin(k.id, true) }))];
+const skinDot = st => st.skin === 'custom' ? st.paint.body : skinOf(st.skin).dot;
+// paint one zone of the custom paint (live while dragging: no storage write here, the picker commits on release)
+function setZone(z, hex){
+  const st = ui.st; if (st.skin === 'custom' && st.paint[z] === hex) return;
+  st.paint[z] = hex; st.skin = applyPaint(st.paint); ui.invalidate();
+}
+/* the custom paint picker inside the 涂装 dropdown: zone tabs, a saturation/value square, a hue bar, a HEX box and a preview.
+   Built once per opening; dragging only moves the knobs and recolours a few elements (the dropdown is not redrawn). */
+const ZONE_TABS = [['body', '箱体'], ['cab', '驾驶室'], ['lift', '上料机构']];
+const SKP_CSS = `.skp{width:276px;max-width:100%;display:flex;flex-direction:column;gap:7px;user-select:none;-webkit-user-select:none}
+  .skp .tabs{display:flex;gap:5px} .skt{flex:1 1 0;min-width:0;white-space:nowrap;font:inherit;font-size:11.5px;font-weight:700;color:var(--ink);background:var(--paper);border:1.5px solid var(--ink);border-radius:8px;padding:4px 3px;cursor:pointer;box-shadow:2px 2px 0 var(--ink)}
+  .skt .dot{margin-right:4px} .skt[aria-pressed=true]{background:var(--ink);color:var(--paper)} .skt[aria-pressed=true] .dot{border-color:var(--paper)}
+  .skp .sv,.skp .hue{position:relative;border:1.5px solid var(--ink);border-radius:8px;cursor:crosshair;touch-action:none}
+  .skp .sv{height:128px;background:linear-gradient(to top,#000,#0000),linear-gradient(to right,#fff,hsl(var(--h,120),100%,50%))}
+  .skp .hue{height:18px;background:linear-gradient(to right,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)}
+  .skp .kn{position:absolute;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1.5px var(--ink);pointer-events:none}
+  .skp .hue .kn{top:50%;height:22px;width:10px;margin:-11px 0 0 -5px;border-radius:5px}
+  .skp .hx{display:flex;align-items:center;gap:8px} .skp .hx .dot{width:22px;height:22px;margin:0;flex:none}
+  .skp input{flex:1;min-width:0;font:inherit;font-size:12px;color:var(--ink);background:var(--paper);border:1.5px solid var(--ink);border-radius:8px;padding:3px 7px;text-transform:lowercase}
+  .skp input.bad{border-color:#d93a2e;background:#fbe4e1}
+  @media (max-width:560px){.skp{width:100%}}`;
+// the picker widget, for any set of colour zones: o = { zones: [[id, name]] (tabs only when there are several), get(id) -> '#rrggbb',
+// set(id, hex) (live, while dragging), commit() (on release / confirm: where a caller writes to storage) }. root.sync() re-reads get().
+function colorPicker(o){
+  const mk = (tag, cls, par) => { const e = document.createElement(tag); if (cls) e.className = cls; if (par) par.appendChild(e); return e; };
+  const root = mk('div', 'skp'), tabs = o.zones.length > 1 ? mk('div', 'tabs', root) : null, sv = mk('div', 'sv', root), svk = mk('i', 'kn', sv), hue = mk('div', 'hue', root), hk = mk('i', 'kn', hue);
+  const hx = mk('div', 'hx', root), pv = mk('i', 'dot', hx), inp = mk('input', '', hx);
+  inp.setAttribute('maxlength', '7'); inp.setAttribute('spellcheck', 'false'); inp.setAttribute('autocomplete', 'off'); inp.setAttribute('aria-label', 'HEX');
+  let zone = o.zones[0][0], c = hexHsv(o.get(zone));            // c: the picker's own HSV (keeps the hue of a grey)
+  const tb = {};
+  if (tabs) for (const [z, name] of o.zones){ const b = tb[z] = mk('button', 'skt', tabs); b.type = 'button'; b.innerHTML = '<i class="dot"></i>' + name;
+    b.onclick = () => { zone = z; c = hexHsv(o.get(z)); show(true); }; }
+  const show = full => {                                          // reflect c (and the zone colours) on the controls
+    const hex = hsvHex(c.h, c.s, c.v);
+    sv.style.setProperty('--h', Math.round(c.h)); svk.style.left = c.s*100 + '%'; svk.style.top = (1 - c.v)*100 + '%'; hk.style.left = c.h/360*100 + '%';
+    pv.style.background = hex; if (full || document.activeElement !== inp){ inp.value = hex; inp.classList.remove('bad'); }
+    for (const z in tb){ tb[z].querySelector('.dot').style.background = z === zone ? hex : o.get(z); tb[z].setAttribute('aria-pressed', z === zone); }
+  };
+  const paint = () => o.set(zone, hsvHex(c.h, c.s, c.v));
+  // drag a surface with pointer capture (mouse, pen and touch alike): f(x, y) gets 0..1 across the surface; the colour is committed on release
+  const drag = (el, f) => {
+    let r = null; const at = e => { f(Math.min(1, Math.max(0, (e.clientX - r.left)/r.width)), Math.min(1, Math.max(0, (e.clientY - r.top)/r.height))); paint(); show(); };
+    el.addEventListener('pointerdown', e => { if (e.button || r) return; e.preventDefault(); inp.blur(); r = el.getBoundingClientRect(); try { el.setPointerCapture(e.pointerId); } catch (x) {} el._id = e.pointerId; at(e); });
+    el.addEventListener('pointermove', e => { if (r && e.pointerId === el._id) at(e); });
+    const end = e => { if (!r || e.pointerId !== el._id) return; r = null; o.commit(); };
+    el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
+    // arrow keys nudge (and stay off the camera); Shift = ten times as far
+    el.tabIndex = 0; el.addEventListener('keydown', e => { const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]; if (!d) return;
+      e.preventDefault(); e.stopPropagation(); const k = e.shiftKey ? .1 : .01; f(...el._k(d[0]*k, d[1]*k)); paint(); show(); o.commit(); });
+  };
+  sv.setAttribute('role', 'slider'); sv.setAttribute('aria-label', '饱和度与明度'); hue.setAttribute('role', 'slider'); hue.setAttribute('aria-label', '色相');
+  sv._k = (dx, dy) => [Math.min(1, Math.max(0, c.s + dx)), Math.min(1, Math.max(0, 1 - c.v + dy))];
+  hue._k = dx => [Math.min(1, Math.max(0, c.h/360 + dx)), 0];
+  drag(sv, (x, y) => { c.s = x; c.v = 1 - y; });
+  drag(hue, x => { c.h = x*360; });
+  // HEX: a valid #rgb / #rrggbb repaints as it is typed; an invalid one only marks the box and is put right when it is left
+  inp.addEventListener('input', () => { const h = hexOf(inp.value); inp.classList.toggle('bad', !h && inp.value.trim() !== ''); if (h){ c = hexHsv(h); o.set(zone, h); show(); } });
+  const done = () => { show(true); o.commit(); };
+  inp.addEventListener('change', done); inp.addEventListener('blur', done);
+  inp.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') inp.blur(); });
+  root.sync = () => { c = hexHsv(o.get(zone)); show(true); };
+  show(true);
+  return root;
+}
+// the truck paint: one picker, three zone tabs
+function skinPanel(st, ui){
+  // the first edit turns the truck custom: the preset chip stops being marked as the current one (the chips are otherwise left alone)
+  const root = colorPicker({ zones: ZONE_TABS, get: z => st.paint[z], commit: () => paintStore(st),
+    set: (z, hex) => { const was = st.skin; setZone(z, hex);
+      if (was !== 'custom' && root.parentNode) for (const b of root.parentNode.querySelectorAll('.chip.current')){ b.classList.remove('current'); b.removeAttribute('aria-pressed'); } } });
+  return root;
+}
+// the bin's colour: follow the waste type, or any custom colour (cosmetic, so it works at any time, hooked or running)
+const binColorNow = st => hexOf(st.binColor) || binTypeOf(st.binType).mat.m;
+function setBinColor(hex, remember){ const st = ui.st; st.binColor = hex ? hexOf(hex) : null; if (remember) binStore(st); ui.invalidate(); }
+function binPanel(st, ui){
+  const root = colorPicker({ zones: [['bin', '']], get: () => binColorNow(st), commit: () => binStore(st), set: (z, hex) => { setBinColor(hex, false); modes(); } });
+  const row = document.createElement('div'); row.className = 'tabs'; root.insertBefore(row, root.firstChild);
+  const mkb = (txt, f) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'skt'; b.textContent = txt; b.onclick = f; row.appendChild(b); return b; };
+  const follow = mkb('跟随分类', () => { setBinColor(null, true); root.sync(); modes(); }),
+    custom = mkb('自定义', () => { setBinColor(binColorNow(st), true); root.sync(); modes(); });
+  function modes(){ follow.setAttribute('aria-pressed', !st.binColor); custom.setAttribute('aria-pressed', !!st.binColor); }
+  modes();
+  return root;
+}
+const binChoices = st => { const sty = binStyleOf(st.binStyle), sp = binSpec(st);
+  return [{ heading: '款式' },
+    ...BIN_STYLES.map(s => ({ label: s.name, current: sty.id === s.id, onClick: () => setBin({ binStyle: s.id }) })),
+    { heading: '容量' },
+    ...sty.specs.map(b => ({ label: b.name, current: sp.id === b.id, onClick: () => setBin({ binSize: b.id }) })),
+    { heading: '分类' },
+    ...BIN_TYPES.map(t => ({ label: t.name, swatch: t.dot, current: binTypeOf(st.binType).id === t.id, onClick: () => setBin({ binType: t.id }) })),
+    { heading: '颜色' } ]; };
+
 /* ----- one clock for everything that moves ----- */
 let loopOn = false;
+function advanceStep(st, dt){
+  while (st.cur && dt > 1e-12){
+    const cur = st.cur, seg = STEPS[cur.id].segs[cur.i], remaining = (1 - cur.t)*seg.d, elapsed = Math.min(dt, remaining);
+    dt -= elapsed; cur.t = remaining - elapsed < 1e-12 ? 1 : cur.t + elapsed/seg.d;
+    st.act = seg.act || null; st.pump = seg.act ? 1 : 0; seg.f(st, cur.t);
+    if (cur.t >= 1){ cur.i++; cur.t = 0;
+      if (cur.i >= STEPS[cur.id].segs.length){ const id = cur.id; st.cur = null; st.busy = false; st.act = null; st.pump = 0; return id; }
+    }
+  }
+  return null;
+}
 function run(){
   if (loopOn) return; loopOn = true;
   ui.animate(dt => { const st = ui.st; let busy = false;
@@ -1672,20 +2264,32 @@ function run(){
     for (let n = 1; n <= 25; n++){ const want = st.subSel === n ? 1 : 0, cur = st.pull[n] || 0;
       if (Math.abs(want - cur) > 1e-3){ st.pull[n] = cur + Math.sign(want - cur)*Math.min(Math.abs(want - cur), dt/.6); busy = true; } else st.pull[n] = want; }
     const g = Math.sign((st.xrT || 0) - (st.xr || 0)); if (g){ st.xr = clamp01(st.xr + g*dt/.7); busy = true; }
-    if (st.pending && assembled(st)){ const id = st.pending; st.pending = null; doStep(id, true); }
-    if (st.cur){ busy = true;
-      const S = STEPS[st.cur.id], seg = S.segs[st.cur.i];
-      st.cur.t += dt/seg.d; const t = Math.min(1, st.cur.t);
-      st.act = seg.act || null; st.pump = seg.act ? 1 : 0;
-      seg.f(st, t);
-      if (t >= 1){ st.cur.i++; st.cur.t = 0;
-        if (st.cur.i >= S.segs.length){ st.cur = null; st.busy = false; st.act = null; st.pump = 0;
-          if (st.auto){ if (S === STEPS.dump) st.auto = false; else { const nx = nextAuto(st); setTimeout(() => { if (st.auto && !st.busy) doStep(nx, true); }, 250); } }
-        } } }
+    if (st.pending && assembled(st)){ const id = st.pending; st.pending = null; if (!doStep(id, true) && st.auto && !st.pending) stopAuto(st); }
+    if (st.cur){ busy = true; const finished = advanceStep(st, dt);
+      if (finished && st.auto){ if (finished === 'dump') stopAuto(st); else st.autoWait = .25; }
+    } else if (st.auto && !st.pending){
+      st.autoWait = Math.max(0, (st.autoWait || 0) - dt);
+      if (!st.autoWait) startAutoStep(st);
+    }
     if (!st.cur && st.pile > 0 && st.gate === 0 && st.load === 0){ st.pile = Math.max(0, st.pile - dt/2.2); busy = true; }
+    if (st.swapT > 0){ st.swapT = Math.max(0, st.swapT - dt/.55); busy = true; }
     if (st.zoomMoving) busy = true;
     if (!busy && !st.auto) loopOn = false;
     return busy || !!st.auto; });
+}
+
+// paint and bin from the URL: ?skin=<id>, ?body= ?cab= ?lift= (RRGGBB: a custom paint on top of ?skin), ?binStyle=wheelie|cart4|drum|dome|pedal, ?binColor=RRGGBB,
+// ?bin=<litres> (one of that style's sizes, else its default; without ?binStyle the first style that makes that size), ?binType=kitchen|other|recycle|hazard (anything else: the default); without ?skin / colours the remembered paint (if the browser kept one) is used
+function lookParams(st, q){
+  const url = paintParams(q), kept = !url && !q.has('skin') ? paintStored() : null;
+  if (url || (kept && kept.skin === 'custom')){ st.paint = url || kept.paint; st.skin = applyPaint(st.paint); }
+  else { st.skin = applySkin(q.has('skin') ? q.get('skin') : kept && kept.skin); st.paint = paintOf(st.skin); }
+  const bkept = binStored() || {}, sized = q.has('bin') || q.has('binStyle');       // the URL decides style and size when it names either; else what the browser kept
+  const bn = /^\d+$/.test(q.get('bin') || '') ? Number(q.get('bin')) : NaN, bsy = BIN_STYLES.find(s => s.id === q.get('binStyle'));
+  const sty = sized ? bsy || binStyleForSize(bn) || binStyleOf(BIN_STYLE_DEFAULT) : binStyleOf(bkept.binStyle);     // an old ?bin=660 link names no style: the style that makes that size
+  st.binStyle = sty.id; st.binSize = sized ? (sty.sizes.includes(bn) ? bn : sty.dflt) : bkept.binSize || sty.dflt;
+  st.binType = binTypeOf(q.has('binType') ? q.get('binType') : bkept.binType).id;
+  st.binColor = urlHex(q.get('binColor')) || bkept.binColor || null;             // ?binColor=RRGGBB (an invalid one is ignored)
 }
 
 ui = mountFigure({
@@ -1693,22 +2297,30 @@ ui = mountFigure({
   size: [196, 62, 72], center: [86, 25], palette: 'mint',
   state: { p: [0,0,0,0,0,0], tgt: [0,0,0,0,0,0], dl: [0,0,0,0,0,0], E: [0,0,0,0,0,0], sel: -1, subSel: 0, pull: {},
     hook: 0, clamp: 0, lift: 0, tip: 0, lidA: 0, binFull: 1, pour: 0, hop: 0, pk: 0, slide: 0, blade: 0,
-    load: .6, ej: ejOf(.6), dense: 0, packed: false, gate: 0, pile: 0, pump: 0, act: null, clock: 0, busy: false, auto: false, cur: null },
+    load: .6, ej: ejOf(.6), dense: 0, skin: SKIN_DEFAULT, paint: paintOf(SKIN_DEFAULT), binStyle: BIN_STYLE_DEFAULT, binSize: BIN_SIZE_DEFAULT, binType: BIN_TYPE_DEFAULT, binColor: null, swapT: 0, swapOld: null, packed: false, gate: 0, pile: 0, pump: 0, act: null, clock: 0, busy: false, auto: false, autoWait: 0, cur: null },
   scene,
   buttons: [
     { label: '拆解', onClick: () => explodeAll() },
     { label: '合拢', onClick: () => collapseAll() },
     { label: '工作', onClick: () => toggleAuto() },
-    { label: '分步', choices: st => STEP_ORDER.map((id, i) => ({ label: `${i + 1} ${STEPS[id].name}`, onClick: () => { st.auto = false; doStep(id); } })) },
+    { label: '分步', choices: st => STEP_ORDER.map((id, i) => ({ label: `${i + 1} ${STEPS[id].name}`, onClick: () => { stopAuto(st); doStep(id); } })) },
+    { label: '涂装', swatch: skinDot, choices: skinChoices, panel: skinPanel },
+    { label: '垃圾桶', swatch: st => hexOf(st.binColor) || binTypeOf(st.binType).dot, choices: binChoices, panel: binPanel },
   ],
-  stats: st => [{ label: '装载量', value: Math.round(st.load*100) + '%' }],
+  stats: st => [{ label: '装载量', value: Math.round(st.load*100) + '%' }, { label: '垃圾桶', value: binLabel(st), small: true }],
   params: (st, q) => {
-    if (q.has('ex')){ const v = q.get('ex').split('').map(Number); for (const k of ORDER) st.p[k] = st.tgt[k] = v.includes(k) ? 1 : 0; }
-    if (q.has('sel')){ st.sel = +q.get('sel'); st.p[st.sel] = st.tgt[st.sel] = 1; }
-    if (q.has('sub')){ st.subSel = +q.get('sub'); st.pull[st.subSel] = 1; }
-    for (const k of ['hook', 'clamp', 'lift', 'tip', 'lidA', 'hop', 'pk', 'slide', 'blade', 'load', 'gate', 'pile', 'pour', 'dense']) if (q.has(k)) st[k] = +q.get(k);
-    if (q.has('load') || q.has('ej')) st.ej = q.has('ej') ? +q.get('ej') : ejOf(st.load);
-    if (q.has('act')){ st.act = q.get('act'); st.pump = 1; }
+    lookParams(st, q);
+    if (q.has('ex')){ const v = q.get('ex').split('').filter(c => /^[1-5]$/.test(c)).map(Number); for (const k of ORDER) st.p[k] = st.tgt[k] = v.includes(k) ? 1 : 0; }
+    const sel = q.has('sel') ? Number(q.get('sel')) : NaN, sub = q.has('sub') ? Number(q.get('sub')) : NaN;
+    const validSel = Number.isInteger(sel) && sel >= 1 && sel <= 5, validSub = Number.isInteger(sub) && sub >= 1 && sub <= 25;
+    if (validSel || validSub){ st.sel = validSel ? sel : SYS_OF(sub); st.p[st.sel] = st.tgt[st.sel] = 1;
+      if (validSub && SYS_OF(sub) === st.sel){ st.subSel = sub; st.pull[sub] = 1; } }
+    for (const k of ['hook', 'clamp', 'lift', 'tip', 'lidA', 'binFull', 'hop', 'pk', 'slide', 'blade', 'load', 'gate', 'pile', 'pour', 'dense']){
+      const v = Number(q.get(k)); if (q.has(k) && Number.isFinite(v) && !(k === 'lift' && urlHex(q.get(k)))) st[k] = clamp01(v);   // (?lift=RRGGBB is the lifter's colour)
+    }
+    st.ej = ejOf(st.load);
+    if (q.has('ej')){ const v = Number(q.get('ej')); if (Number.isFinite(v)) st.ej = Math.max(43.4, Math.min(EJ1, v)); }
+    if (['lift', 'tip', 'blade', 'slide', 'eject', 'gate'].includes(q.get('act'))){ st.act = q.get('act'); st.pump = 1; }
   },
 });
 xrMount(() => ui, () => '');
@@ -1725,14 +2337,17 @@ xrMount(() => ui, () => '');
   if (vs) vs.textContent = '自动旋转';
   // tap a part (a press that does not become a drag): separate its system / pull the part / put it back
   const svg = document.getElementById('fig'), css = document.createElement('style'); let dn = null;
-  css.textContent = '#fig [data-ps]{cursor:pointer} .tg2{pointer-events:none} #fig .tag{pointer-events:none}';
+  css.textContent = '#fig [data-ps]{cursor:pointer} .tg2{pointer-events:none} #fig .tag{pointer-events:none}' + SKP_CSS;
   document.head.appendChild(css);
-  svg.addEventListener('pointerdown', e => { if (e.button) return; const g = e.target.closest('[data-ps]'), t = e.target.closest('[data-title]');
-    dn = { x: e.clientX, y: e.clientY, k: g ? +g.dataset.ps : 0, n: g ? +g.dataset.pn : 0, title: t ? +t.dataset.title : 0 }; }, true);
-  svg.addEventListener('pointerup', e => { if (!dn) return; const d = dn; dn = null; if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 5) return;
+  svg.addEventListener('pointerdown', e => { if (e.button || e.isPrimary === false || dn) return; const g = e.target.closest('[data-ps]'), t = e.target.closest('[data-title]');
+    dn = { id: e.pointerId, x: e.clientX, y: e.clientY, distance: 0, k: g ? +g.dataset.ps : 0, n: g ? +g.dataset.pn : 0, title: t ? +t.dataset.title : 0 }; }, true);
+  const moveTap = e => { if (!dn || e.pointerId !== dn.id) return; dn.distance += Math.hypot(e.clientX - dn.x, e.clientY - dn.y); dn.x = e.clientX; dn.y = e.clientY; };
+  svg.addEventListener('pointermove', moveTap);
+  svg.addEventListener('pointerup', e => { if (!dn || e.pointerId !== dn.id) return; moveTap(e); const d = dn; dn = null; if (d.distance > 5) return;
     if (d.title) putBack(); else if (d.k) pickPart(d.k, d.n); else if (ui.st.sel > 0) putBack();
-    ui.render(); });
-  svg.addEventListener('pointercancel', () => { dn = null; });
+    ui.invalidate(); });
+  const cancelTap = e => { if (dn && e.pointerId === dn.id) dn = null; };
+  svg.addEventListener('pointercancel', cancelTap); svg.addEventListener('lostpointercapture', cancelTap);
   window.__ui = ui;
 })();
 run();

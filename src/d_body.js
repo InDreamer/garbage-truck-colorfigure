@@ -123,12 +123,14 @@ function buildGate(st){
         return d; }); }
     return s; } });
   // hinge lugs on the gate and the hinge pins
-  for (const yy of [4.5, 45.5]){ gB(38.6, yy - 2.2, 63.5, 41.2, yy - 1, 66, GRND, .4, { ink: .8, shell: false }); gR([HINGE[0], yy - 2.6, HINGE[1] + .4], [HINGE[0], yy + 2.6, HINGE[1] + .4], .6, ALU, .4, { shell: false }); }
+  for (const yy of [4.5, 45.5]){ gB(38.6, yy - 2.2, 63.5, 41.2, yy - 1, 66, GRND, .4, { ink: .8, shell: false }); gR([HINGE[0], yy - 2.6, HINGE[1]], [HINGE[0], yy + 2.6, HINGE[1]], .6, ALU, .4, { shell: false }); }
   // tailgate lift cylinders: from brackets on the box sides to lugs on the gate sides
-  for (const yy of [.2, 49.8]){
-    gB(44, yy - .6, 30, 47.5, yy + .6, 33, GRND, .4, { ink: .8, shell: false });
+  for (const yy of [-.4, 50.4]){
+    use('body', 12, { shell: false });
+    gB(44, yy < YC ? yy - .6 : 48.8, 30, 47.5, yy < YC ? 1.2 : yy + .6, 33, GRND, .4, { ink: .8, shell: false });
+    use('gate', 12, { shell: false });
     gCyl(wAt('body', [45.6, yy, 31.5]), wAt('gate', [33, yy, 55]), 1.15, 13, BLU, { world: true, shell: false });
-    gB(32, yy - .6, 53.8, 34.6, yy + .6, 56.4, GRND, .4, { ink: .8, shell: false });
+    gB(32, yy < YC ? yy - .6 : 49, 53.8, 34.6, yy < YC ? 1 : yy + .6, 56.4, GRND, .4, { ink: .8, shell: false });
   }
   /* packer inside */
   use('gate', 9);

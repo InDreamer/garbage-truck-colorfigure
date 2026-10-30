@@ -33,8 +33,8 @@ function buildHydraulic(st){
   gHose([g([33.2, 50.8, 27.3]), g([36.5, 50.2, 24.2]), b([40.2, 50.2, 22.8]), b([42, 46, 21.3]), c([46, 35.2, 18.6]), c([102, 35.2, 18.6]), c([116, 38.6, 21.6]), c([116, 40, 21.6])], q, 1);   // return: valve -> tank
   const on = k => (st.pump && A === k) ? 1 : 0;
   // tailgate lift cylinders (left direct, right across under the floor)
-  gHose([g([33.4, 51, 30.4]), g([38.6, 50.9, 31]), b([44.4, 50.6, 31.5])], on('gate'));
-  gHose([g([33.4, 51.2, 29.6]), g([38.6, 51.2, 26.5]), b([43.6, 49.6, 22.6]), b([43.6, .6, 22.6]), b([44.6, .2, 30.6])], on('gate'));
+  gHose([g([33.4, 51, 30.4]), g([38.6, 50.9, 31]), b([45.6, 50.4, 31.5])], on('gate'));
+  gHose([g([33.4, 51.2, 29.6]), g([38.6, 51.2, 26.5]), b([43.6, 49.6, 22.6]), b([43.6, .6, 22.6]), b([45.6, -.4, 31.5])], on('gate'));
   // packer: slide pair and sweep pair, up the gate side and in over the top
   const { Q } = packerGeo(st), u = slideU, sw = [Q[0] + 16*u[0] - 2*u[1], 34, Q[1] + 16*u[1] + 2*u[0]];
   gHose([g([28, 51.6, 30]), g([27, 49.6, 50]), g([33, 49.4, 60.5]), g([36.4, 44.5, 63])], on('slide'));
