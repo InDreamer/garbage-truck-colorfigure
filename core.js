@@ -4,27 +4,34 @@ const M = (l, m, d) => ({ l, m, d }), mList = s => s.split(' ').map(t => M(...t.
 const [METAL, CLEAR, CERAMIC, DARK] = mList('eef0f0,c6ccce,8f989b e4f2f4,c4dfe4,97b9c0 fbfaf3,e3e0d2,bdb8a6 55504a,3d3935,272421');
 const INK = '#231e16', SHADOW = '#41538f', rad = d => d*PI/180, C = cos(PI/6), S = sin(PI/6), YAW0 = 45, PITCH0 = atan(1/SQRT2)*180/PI, CAM_K = sqrt(1.5), INK_REF_VB = 585;
 const V3 = [0,1,2], clamp = (v, lo, hi) => max(lo, min(hi, v)), hex2 = n => round(n).toString(16).padStart(2,'0');
-const rgbOf = c => [1,3,5].map(i => parseInt(c.substr(i,2),16)), seqN = (n, fn) => Array.from({ length: n }, (_, i) => fn(i));
+const seqN = (n, fn) => Array.from({ length: n }, (_, i) => fn(i));
 const ARROWS = { ArrowLeft:[-1,0], ArrowRight:[1,0], ArrowUp:[0,1], ArrowDown:[0,-1] };
 let OX = 0, OY = 0, RC = [0,0], RCZ = 0, YAW = YAW0, PITCH = PITCH0, CAM_R, CAM_U, CAM_V, CAM_D, INK_K = 1, L = [0,0,1], SH = [0,0];
 const camBasis = (y, p) => { const t = rad(y), q = rad(p), ct = cos(t), st = sin(t), cp = cos(q), s = sin(q); return { R:[st,-ct,0], U:[-s*ct,-s*st,cp], V:[cp*ct,cp*st,s] }; };
 const CAM_B0 = camBasis(YAW0, PITCH0);
+let RV00=1,RV01=0,RV02=0,RV10=0,RV11=1,RV12=0,RV20=0,RV21=0,RV22=1;
 function setCam(yaw, pitch){
   YAW = Number.isFinite(yaw) ? yaw : YAW0; PITCH = clamp(Number.isFinite(pitch) ? pitch : PITCH0, 6, 78);
-  ({ R: CAM_R, U: CAM_U, V: CAM_V } = camBasis(YAW, PITCH)); CAM_D = CAM_U.map(v => -v);
+  ({ R: CAM_R, U: CAM_U, V: CAM_V } = camBasis(YAW, PITCH)); CAM_D = [-CAM_U[0], -CAM_U[1], -CAM_U[2]];
+  const br = CAM_B0.R, bu = CAM_B0.U, bv = CAM_B0.V;
+  RV00 = br[0]*CAM_R[0]+bu[0]*CAM_U[0]+bv[0]*CAM_V[0]; RV01 = br[0]*CAM_R[1]+bu[0]*CAM_U[1]+bv[0]*CAM_V[1]; RV02 = br[0]*CAM_R[2]+bu[0]*CAM_U[2]+bv[0]*CAM_V[2];
+  RV10 = br[1]*CAM_R[0]+bu[1]*CAM_U[0]+bv[1]*CAM_V[0]; RV11 = br[1]*CAM_R[1]+bu[1]*CAM_U[1]+bv[1]*CAM_V[1]; RV12 = br[1]*CAM_R[2]+bu[1]*CAM_U[2]+bv[1]*CAM_V[2];
+  RV20 = br[2]*CAM_R[0]+bu[2]*CAM_U[0]+bv[2]*CAM_V[0]; RV21 = br[2]*CAM_R[1]+bu[2]*CAM_U[1]+bv[2]*CAM_V[1]; RV22 = br[2]*CAM_R[2]+bu[2]*CAM_U[2]+bv[2]*CAM_V[2];
 }
 setCam(YAW0, PITCH0);
 const sub = (a, b) => [a[0]-b[0], a[1]-b[1], a[2]-b[2]], dot = (a, b) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
 const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
-const norm = a => { const l = hypot(...a) || 1; return a.map(v => v/l); };
-const avg = ps => V3.map(k => ps.reduce((s, p) => s+p[k], 0)/ps.length);
-const rotV = n => { const r = dot(n,CAM_R), u = dot(n,CAM_U), v = dot(n,CAM_V); return V3.map(i => CAM_B0.R[i]*r+CAM_B0.U[i]*u+CAM_B0.V[i]*v); };
+const norm = a => { const l = hypot(a[0], a[1], a[2]) || 1; return [a[0]/l, a[1]/l, a[2]/l]; };
+const avg = ps => { let x = 0, y = 0, z = 0; const l = ps.length; for (let i = 0; i < l; i++){ x += ps[i][0]; y += ps[i][1]; z += ps[i][2]; } return [x/l, y/l, z/l]; };
+const rotV = n => [RV00*n[0]+RV01*n[1]+RV02*n[2], RV10*n[0]+RV11*n[1]+RV12*n[2], RV20*n[0]+RV21*n[1]+RV22*n[2]];
 const yawTurn = ([x, y]) => { const t = rad(YAW-YAW0), c = cos(t), s = sin(t); return [x*c-y*s, x*s+y*c]; };
-const P = (x, y, z) => { const q = [x-RC[0], y-RC[1], z-RCZ]; return [CAM_K*dot(q,CAM_R)+(RC[0]-RC[1])*C+OX, CAM_K*dot(q,CAM_D)+(RC[0]+RC[1])*S-RCZ+OY]; };
-const Dv = (x, y, z) => [CAM_K*dot([x,y,z],CAM_R), CAM_K*dot([x,y,z],CAM_D)], depthOf = p => dot(p,CAM_V), boxMid = b => V3.map(k => (b[0][k]+b[1][k])/2);
+const P = (x, y, z) => { const qx = x-RC[0], qy = y-RC[1], qz = z-RCZ; return [CAM_K*(qx*CAM_R[0]+qy*CAM_R[1]+qz*CAM_R[2])+(RC[0]-RC[1])*C+OX, CAM_K*(qx*CAM_D[0]+qy*CAM_D[1]+qz*CAM_D[2])+(RC[0]+RC[1])*S-RCZ+OY]; };
+const Dv = (x, y, z) => [CAM_K*(x*CAM_R[0]+y*CAM_R[1]+z*CAM_R[2]), CAM_K*(x*CAM_D[0]+y*CAM_D[1]+z*CAM_D[2])], depthOf = p => p[0]*CAM_V[0]+p[1]*CAM_V[1]+p[2]*CAM_V[2], boxMid = b => [(b[0][0]+b[1][0])*.5,(b[0][1]+b[1][1])*.5,(b[0][2]+b[1][2])*.5];
 const sepOrder = (p, q) => {
-  if (!p.box || !q.box) return 0;
-  for (let k = 0; k < 3; k++){ if (p.box[1][k] <= q.box[0][k]+1e-6) return CAM_V[k]>=0?-1:1; if (q.box[1][k] <= p.box[0][k]+1e-6) return CAM_V[k]>=0?1:-1; }
+  const pb = p.box, qb = q.box; if (!pb || !qb) return 0;
+  if (pb[1][0] <= qb[0][0]+1e-6) return CAM_V[0]>=0?-1:1; if (qb[1][0] <= pb[0][0]+1e-6) return CAM_V[0]>=0?1:-1;
+  if (pb[1][1] <= qb[0][1]+1e-6) return CAM_V[1]>=0?-1:1; if (qb[1][1] <= pb[0][1]+1e-6) return CAM_V[1]>=0?1:-1;
+  if (pb[1][2] <= qb[0][2]+1e-6) return CAM_V[2]>=0?-1:1; if (qb[1][2] <= pb[0][2]+1e-6) return CAM_V[2]>=0?1:-1;
   return 0;
 };
 const f = v => v.toFixed(1), sp = pts => 'M'+pts.map(q => f(q[0])+' '+f(q[1])).join('L')+'Z';
@@ -34,13 +41,24 @@ const rrUV = (u0, v0, u1, v1, r, n = 7) => r <= 0 ? [[u0,v0],[u1,v0],[u1,v1],[u0
 const ellUV = (cu, cv, ru, rv, n = 24) => seqN(n, i => { const a = i/n*2*PI; return [cu+ru*cos(a), cv+rv*sin(a)]; });
 const PZ = z => ([u, v]) => [u, v, z], on = (plane, uv) => uv.map(plane);
 
-const vis = n => dot(n, CAM_V) > 1e-6/sqrt(3), LIN = norm([.6,.2,1]);
+const HEX2 = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
+const RGB_CACHE = new Map();
+function rgbOf(c){
+  let r = RGB_CACHE.get(c); if (r) return r;
+  const h = c.length === 4 ? '#'+c[1]+c[1]+c[2]+c[2]+c[3]+c[3] : c;
+  const n = parseInt(h.slice(1), 16);
+  r = [(n>>16)&255, (n>>8)&255, n&255];
+  if (RGB_CACHE.size < 2048) RGB_CACHE.set(c, r);
+  return r;
+}
+const vis = n => n[0]*CAM_V[0]+n[1]*CAM_V[1]+n[2]*CAM_V[2] > 1e-6/sqrt(3), LIN = norm([.6,.2,1]);
 const smooth = (a, b, x) => { const k = clamp((x-a)/(b-a), 0, 1); return k*k*(3-2*k); };
 const step3 = (d, hi, lo, m) => { const a = smooth(hi-.18,hi+.18,d), b = smooth(lo-.18,lo+.18,d); return a>=1?m.l:b<=0?m.d:a>0?mix(m.m,m.l,a):b<1?mix(m.d,m.m,b):m.m; };
-const tone = (n, m) => step3(dot(rotV(n),L), -.15, -.45, m), toneI = (n, m) => step3(dot(rotV(n),LIN), .6, .05, m);
+const tone = (n, m) => step3((RV00*n[0]+RV01*n[1]+RV02*n[2])*L[0]+(RV10*n[0]+RV11*n[1]+RV12*n[2])*L[1]+(RV20*n[0]+RV21*n[1]+RV22*n[2])*L[2], -.15, -.45, m);
+const toneI = (n, m) => step3((RV00*n[0]+RV01*n[1]+RV02*n[2])*LIN[0]+(RV10*n[0]+RV11*n[1]+RV12*n[2])*LIN[1]+(RV20*n[0]+RV21*n[1]+RV22*n[2])*LIN[2], .6, .05, m);
 const mix = (a, b, t) => {
-  const [A, B] = [a, b].map(c => rgbOf(c.length === 4 ? '#'+[...c.slice(1)].map(x => x+x).join('') : c)); t = clamp(t, 0, 1);
-  return '#'+V3.map(i => hex2(A[i]*(1-t)+B[i]*t)).join('');
+  const A = rgbOf(a), B = rgbOf(b), u = clamp(t, 0, 1), v = 1 - u;
+  return '#' + HEX2[round(A[0]*v+B[0]*u)] + HEX2[round(A[1]*v+B[1]*u)] + HEX2[round(A[2]*v+B[2]*u)];
 };
 const matOf = hex => M(hex, mix(hex,'#000000',.16), mix(hex,'#000000',.42)), ease = t => t<.5 ? 2*t*t : 1-(-2*t+2)**2/2;
 
@@ -61,11 +79,22 @@ function quads(A, B, fn, pl){
   return s;
 }
 function hull(pts){
-  pts = pts.slice().sort((a,b) => a[0]-b[0] || a[1]-b[1]);
-  const cr = (o, a, b) => (a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0]), lo = [], up = [];
-  for (const p of pts){ while (lo.length>=2 && cr(lo.at(-2),lo.at(-1),p)<=0) lo.pop(); lo.push(p); }
-  for (const p of pts.reverse()){ while (up.length>=2 && cr(up.at(-2),up.at(-1),p)<=0) up.pop(); up.push(p); }
-  lo.pop(); up.pop(); return lo.concat(up);
+  const n = pts.length; if (n <= 1) return pts.slice();
+  const a = pts.slice().sort((p, q) => p[0]-q[0] || p[1]-q[1]);
+  const lo = [], up = [];
+  for (let i = 0; i < n; i++){
+    const p = a[i];
+    while (lo.length >= 2){ const o = lo[lo.length-2], b = lo[lo.length-1]; if ((b[0]-o[0])*(p[1]-o[1])-(b[1]-o[1])*(p[0]-o[0]) <= 0) lo.pop(); else break; }
+    lo.push(p);
+  }
+  for (let i = n - 1; i >= 0; i--){
+    const p = a[i];
+    while (up.length >= 2){ const o = up[up.length-2], b = up[up.length-1]; if ((b[0]-o[0])*(p[1]-o[1])-(b[1]-o[1])*(p[0]-o[0]) <= 0) up.pop(); else break; }
+    up.push(p);
+  }
+  lo.pop(); up.pop();
+  for (let i = 0; i < up.length; i++) lo.push(up[i]);
+  return lo;
 }
 const hullInk = (pts3, w = 1.4) => {
   const h = hull(pts3.map(p => P(...p))); let a = 0, per = 0;
@@ -88,8 +117,9 @@ const mkEl = (tag, props = {}, par) => { const e = Object.assign(document.create
 const CORE_CSS = `*{box-sizing:border-box}html,body{margin:0;height:100%}
 body,.actions,.stats,.skp,.ctl{display:flex;flex-direction:column}
 body{background:#f2efe7;overflow-x:hidden;color:#231e16;font:13px/1.4 ui-monospace,Menlo,monospace;align-items:center;padding:24px 16px 32px}
-header,.stage,.controls,#fig{width:100%;max-width:760px}header h1{font-size:13px;font-weight:600;margin:0}
-#fig{height:auto;display:block;margin:4px 0 8px;overflow:visible;cursor:grab}#fig,.skp{user-select:none}#fig,.skp .sv,.skp .hue{touch-action:none}#fig.drag{cursor:grabbing}#fig.moving #art{filter:none}#fig [data-ps],button{cursor:pointer}.tg2,#fig .tag,.toast,.skp .kn{pointer-events:none}html.nolabels #fig .tag,.chips{display:none}
+header,.stage,.controls,.figwrap,#fig{width:100%;max-width:760px}header h1{font-size:13px;font-weight:600;margin:0}
+.figwrap{position:relative;margin:4px 0 8px}#glc{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;filter:url(#hand)}.figwrap.moving #glc,#fig.moving #art{filter:none}
+#fig{position:relative;height:auto;display:block;margin:0;overflow:visible;cursor:grab}#fig,.skp{user-select:none}#fig,.skp .sv,.skp .hue{touch-action:none}#fig.drag{cursor:grabbing}#fig [data-ps],button{cursor:pointer}.tg2,#fig .tag,.toast,.skp .kn{pointer-events:none}html.nolabels #fig .tag,.chips{display:none}
 .stage,.stepwrap,.skp .sv,.skp .hue{position:relative}.actions,.toast,.stats,.vset,.chips,.skp .kn{position:absolute}
 .actions,.stats,.vset{top:4px;z-index:2}.actions{left:0;align-items:flex-start;gap:8px;max-width:220px}
 button,.toast,.chip,.skt,.skp input,.skp .sv,.skp .hue{border:1.5px solid #231e16;border-radius:8px}
@@ -119,7 +149,7 @@ addEventListener('error', e => { const d = document.documentElement.dataset; d.e
 function mountFigure(cfg){
   const cl = document.documentElement.classList, st = cfg.state, q = new URLSearchParams(location.search);
   document.title = cfg.title; mkEl('style', { textContent: CORE_CSS }, document.head);
-  document.body.innerHTML = `<header><h1>Fig. ${cfg.fig} — ${cfg.title}</h1></header><div class="stage"><div class="actions" id="btns"></div><div class="stats" id="stats"></div><div class="vset"><button class="act" id="xrb">透视</button><button class="act" id="lblb">标签</button></div><div class="toast" id="toast"></div><svg id="fig"><defs id="fdefs"></defs><g id="art" filter="url(#hand)"></g></svg></div><div class="controls"><div class="ctl"><label for="wb">手绘抖动</label><input id="wb" type="range" min="0" max="7" step=".1" value="2.4"></div><div class="ctl"><label>视角</label><div class="row"><button id="vreset">正面视角</button><button id="vspin" aria-pressed="false">自动旋转</button></div></div></div>`;
+  document.body.innerHTML = `<header><h1>Fig. ${cfg.fig} — ${cfg.title}</h1></header><div class="stage"><div class="actions" id="btns"></div><div class="stats" id="stats"></div><div class="vset"><button class="act" id="xrb">透视</button><button class="act" id="lblb">标签</button></div><div class="toast" id="toast"></div><div class="figwrap" id="figwrap"><canvas id="glc"></canvas><svg id="fig"><defs id="fdefs"></defs><g id="art" filter="url(#hand)"></g></svg></div></div><div class="controls"><div class="ctl"><label for="wb">手绘抖动</label><input id="wb" type="range" min="0" max="7" step=".1" value="2.4"></div><div class="ctl"><label>视角</label><div class="row"><button id="vreset">正面视角</button><button id="vspin" aria-pressed="false">自动旋转</button></div></div></div>`;
   if (q.get('labels') !== '1') cl.add('nolabels');
   st.xr = st.xrT = q.get('xr') === '1' ? 1 : 0; cfg.params(st, q);
 
@@ -127,23 +157,28 @@ function mountFigure(cfg){
   const pts = [0,W].flatMap(x => [0,D].flatMap(y => [0,H].map(z => P(x,y,z)))), [xs, ys] = [0,1].map(i => pts.map(p=>p[i]));
   const x0 = min(...xs), y0 = min(...ys), bw = max(...xs)-x0, bh = max(...ys)-y0, vbW = max(bw/.74, bh/.88/.75), vbH = vbW*.75;
   OX = (vbW-bw)/2+vbW*.06-x0; OY = vbH*.04-y0;
-  const [svg, art, statsEl, toast, btns, vsp, xb, lb] = 'fig art stats toast btns vspin xrb lblb'.split(' ').map($), scl = svg.classList;
+  const [svg, art, statsEl, toast, btns, vsp, xb, lb, fwrap] = 'fig art stats toast btns vspin xrb lblb figwrap'.split(' ').map($), scl = svg.classList, fwcl = fwrap.classList;
   svg.setAttribute('viewBox', `0 0 ${f(vbW)} ${f(vbH)}`); INK_K = vbW/INK_REF_VB;
   $('fdefs').innerHTML = `<filter id="hand" x="-3%" y="-3%" width="106%" height="106%"><feTurbulence type="fractalNoise" baseFrequency="${(.045/INK_K).toFixed(4)}" numOctaves="2" seed="4" result="w"/><feDisplacementMap id="wob" in="SourceGraphic" in2="w" scale="${(2.4*INK_K).toFixed(2)}" xChannelSelector="R" yChannelSelector="G"/></filter>`;
 
   const ui = { st }, syncBtn = [], steps = new Set(), under = (el, pad) => (el.offsetTop+el.offsetHeight+pad)+'px';
   let flashT = 0, driving = false, lastT = 0, fbT = 0, raf = 0, gen = 0, drag = null, spin = false, camAnim = 0, spinGen = 0;
   ui.render = () => {
-    art.innerHTML = inkScale(cfg.scene(st));
-    const s = cfg.stats(st).map(x => `<div class="stat${x.small?' small':''}"><div class="k">${x.label}</div><div class="v">${x.value}</div></div>`).join('');
-    if (statsEl._h !== s) statsEl.innerHTML = statsEl._h = s;
-    syncBtn.forEach(fn => fn());
+    const out = cfg.scene(st);
+    if (out !== null) art.innerHTML = inkScale(out);
+    const sk = st.load + '|' + st.binStyle + '|' + st.binSize + '|' + st.binType;
+    if (statsEl._k !== sk){
+      statsEl._k = sk;
+      const s = cfg.stats(st).map(x => `<div class="stat${x.small?' small':''}"><div class="k">${x.label}</div><div class="v">${x.value}</div></div>`).join('');
+      if (statsEl._h !== s) statsEl.innerHTML = statsEl._h = s;
+    }
+    for (let i = 0; i < syncBtn.length; i++) syncBtn[i]();
   };
   ui.flash = (text, ms = 1600) => {
     toast.textContent = text; toast.style.top = under(btns, 8);
     toast.classList.add('show'); clearTimeout(flashT); flashT = setTimeout(() => { toast.classList.remove('show'); ui.invalidate(); }, ms);
   };
-  const motion = () => scl.toggle('moving', steps.size > 0 || !!drag?.moved);
+  const motion = () => { const mv = steps.size > 0 || !!drag?.moved; scl.toggle('moving', mv); fwcl.toggle('moving', mv); };
   const frame = id => {
     if (!driving || id !== gen) return;
     driving = false; cancelAnimationFrame(raf); clearTimeout(fbT);
@@ -194,7 +229,7 @@ function mountFigure(cfg){
   for (const b of cfg.buttons){
     const wrap = mkEl('div', { className:'stepwrap' }, btns);
     const el = mkEl('button', { className:'act', innerHTML:`${b.swatch?'<i class="dot"></i>':''}${b.label}${b.choices?'<span class="car">▾</span>':''}` }, wrap);
-    if (b.swatch){ const dot = qs('.dot', el); syncBtn.push(() => { dot.style.background = b.swatch(st); }); }
+    if (b.swatch){ const dot = qs('.dot', el); syncBtn.push(() => { const c = b.swatch(st); if (dot._c !== c){ dot._c = c; dot.style.background = c; } }); }
     if (!b.choices){ el.onclick = () => { closeChips(); b.onClick(st, ui); ui.invalidate(); }; continue; }
     const chips = mkEl('div', { className:'chips' }, wrap);
     el.onclick = e => {

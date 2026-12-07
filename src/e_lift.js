@@ -18,7 +18,7 @@ function buildLifter(st){
   use('arm', 16);
   for (const y of [17,33]) gCyl(wAt('arm',[4.8,y,7.6]), wAt('carr',[4.8,y,14]), .85, 6.4, BLU, { world: true });
   for (const y of [10.6,39.4]) gCyl(wAt('lift',[7.2,y,16.6]), wAt('arm',[2.6,y,24.1]), 1.05, 9, BLU, { world: true });
-  const drawBin = (s, b = s) => buildBin(s, binSpec(b), binMat(b), binTypeOf(b.binType).id);
+  const drawBin = (s, b = s) => { const bm = binMat(b); if (GL_REC && CX.fr === 'bin') _GL_BIN_MAT = bm; buildBin(s, binSpec(b), bm, binTypeOf(b.binType).id); _GL_BIN_MAT = null; };
   use('bin', 14); drawBin(st);
   if (st.swapT > 0 && st.swapOld){ use('olb', 14); drawBin({ ...st, lidA:0, binFull:1 }, st.swapOld); }
   if (st.pour > 0 && st.pour < 1 && min(1, st.pour*3)*(1 - max(0, st.pour-.8)*5) > 0){

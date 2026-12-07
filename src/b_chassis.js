@@ -4,9 +4,11 @@ function wheel(x, yc, sgn, rimOut){
   gR([x, yc-tw, z], [x, yc+tw, z], WR, TYRE, 1, { sides: 26, sh: tone, deco: () => {
     let s = '';
     for (let i = 0; i < 30; i++){
-      const a = i/15*PI; if (!fvis([cos(a), 0, sin(a)])) continue;
-      const r = WR + .02, P1 = (dy, da) => [x+r*cos(a+da), yc+dy, z+r*sin(a+da)];
-      s += dline([P1(-tw+.3, 0), P1(-.2, .07), P1(tw-.3, 0)], .55, '#111');
+      const a = i/15*PI;
+      s += onF([cos(a), 0, sin(a)], () => {
+        const r = WR + .02, P1 = (dy, da) => [x+r*cos(a+da), yc+dy, z+r*sin(a+da)];
+        return dline([P1(-tw+.3, 0), P1(-.2, .07), P1(tw-.3, 0)], .55, '#111');
+      });
     }
     s += sideF(sg => { const yy = yc + sg*(tw+.02);
       return ellY(yy, x, z, WR*.86, 26, mix(TYRE.m, '#000', .1), .4) + (sg !== sgn || !rimOut ? ellY(yy, x, z, 6.2, 22, '#26272a', .5) : ''); });
@@ -31,7 +33,7 @@ function buildChassis(){
   bs(RUB, .5, .8, [143,168].flatMap(xc => [17.2,31.4].map(y => [xc-1.3, y, RZ1, xc+1.3, y+1.4, 27])));
   gB(171.6, 1, 12, 175.6, 49, 20, CHS, .8, dc(2, FX, () =>
     [5,45].map(yy => ellX(175.65, yy, 16, 1.6, 1.3, 12, '#f6efc8', .5)).join('') + rectX(175.65, 19.2, 13.2, 30.8, 17.6, '#f2c230', .6)
-    + `<text transform="${txM(P(...wpt([175.7,25,14.6])), Dv(...CX.N([0,-1,0])), Dv(...CX.N([0,0,-1])))}" font-size="2.6" fill="${INK}" text-anchor="middle" font-family="${CJKF}" font-weight="800">粤B·D8246</text>`));
+    + (GL_REC ? (_GL_CUR.plate = { p: wpt([175.7,25,14.6]), u: CX.N([0,-1,0]), v: CX.N([0,0,-1]), n: CX.N(FX) }, '') : `<text transform="${txM(P(...wpt([175.7,25,14.6])), Dv(...CX.N([0,-1,0])), Dv(...CX.N([0,0,-1])))}" font-size="2.6" fill="${INK}" text-anchor="middle" font-family="${CJKF}" font-weight="800">粤B·D8246</text>`)));
 
   use('ch', 5); gB(AX_F-1, 8.5, 8.6, AX_F+1, 41.5, 10.8, CHS, .7, 1.4);
   gRods([...[8.6,41.4].map(y => [[AX_F,y,7.6],[AX_F,y,13.2],1.1,CHS,.6]), [[AX_F-3,9.5,9],[AX_F-3,40.5,9],.45,CHS,.5],
@@ -70,7 +72,7 @@ function buildChassis(){
 
   use('ch', 6);
   gPr(rrUV(5, 9.5, 15.5, 20, 2.6, 4), 'x', 101, 121, ALU, { ink: 1.8, deco: () =>
-    (fvis([0,-1,0]) || fvis(FZ) ? [105,117].map(xx => dline([[xx,5.05,12],[xx,5.05,17.5],[xx,7.6,20.05],[xx,15.4,20.05]], .9, '#4a4f52')).join('') : '')
+    (GL_REC || fvis([0,-1,0]) || fvis(FZ) ? [105,117].map(xx => dline([[xx,5.05,12],[xx,5.05,17.5],[xx,7.6,20.05],[xx,15.4,20.05]], .9, '#4a4f52')).join('') : '')
     + onF(FZ, () => dpoly(on(PZ(20.06), ellUV(111,10,1.2,1.2,10)), '#3b3f42', .4)) });
   bs(CHS, .4, .8, [105,117].map(xx => [xx-.8, 15.5, 15, xx+.8, RAIL_Y[0], 20.5]));
   gB(124, 34.4, 12, 135, 43, 19.5, CHS, .7, dc(1.6, FY, () => rectY(43.05, 126, 13.5, 133, 18, '#55595e', .5)));

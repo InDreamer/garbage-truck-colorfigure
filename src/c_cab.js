@@ -10,7 +10,7 @@ function buildCab(){
         + ellX(172.6, (ya+yb)/2+(ya<YC?1.2:-1.2), 33.9, 1.6, 1.6, 12, '#fff8d8', .5) + dpoly(on(px(172.55), rrUV(ya,37,yb,38.8,.6,2)), AMB, .6)).join('')
       + ellX(172.6, 25, 40.4, 1.3, 1.3, 12, '#c8ccce', .6))
     + onF(wsN, () => dpoly([wsP(.07, 4), wsP(.07, 46), wsP(.93, 45), wsP(.93, 5)], GLASS, 1.1)
-      + dpoly([wsP(.55, 7, .07), wsP(.85, 14, .07), wsP(.85, 19, .07), wsP(.55, 9, .07)], '#ffffff', 0).replace('<path', '<path opacity=".45"')
+      + dpoly([wsP(.55, 7, .07), wsP(.85, 14, .07), wsP(.85, 19, .07), wsP(.55, 9, .07)], '#ffffff', 0, .45)
       + dline([wsP(.1, 9, .1), wsP(.32, 21, .1)], .9) + dline([wsP(.1, 28, .1), wsP(.32, 40, .1)], .9))
     + sideF(sg => { const yy = sg > 0 ? 48.05 : 1.95;
       return dline([[150,yy,28],[150,yy,57],[166.2,yy,57],[168,yy,49],[169.6,yy,41],[169.6,yy,28]], 1)
